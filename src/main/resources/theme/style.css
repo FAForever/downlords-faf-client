@@ -147,8 +147,11 @@
  *                                                                             *
  ******************************************************************************/
 
+/* Absolute size on purpose: em sizes inside Pagination are resolved inconsistently by the partial applyCss() that
+   PaginationSkin runs during layout, which makes the controls flip size and re-layout every pulse. */
+.pagination,
 .pagination * {
-  -fx-font-size: 1.5em;
+  -fx-font-size: 18px;
 }
 
 .pagination {
