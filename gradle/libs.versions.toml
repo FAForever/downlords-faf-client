@@ -1,7 +1,7 @@
 [versions]
 faf-uid = "v4.0.7"
 faf-commons = "20260628-7c450f0"
-fx2j = "0.1.0"
+fx2j = "1.0.1"
 install4j = "11.0.1"
 javafx = "27.0.1"
 jna = "5.19.1"

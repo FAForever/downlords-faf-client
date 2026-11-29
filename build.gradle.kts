@@ -231,8 +231,9 @@ val downloadUnixUid = tasks.register<Download>("downloadUnixUid") {
     src("https://github.com/FAForever/uid/releases/download/$fafUidVersion/faf-uid")
     dest(nativeDir.map { it.file("faf-uid") })
     onlyIfNewer(true)
+    val nativeDirectory = nativeDir.get()
     doLast {
-        nativeDir.get().file("faf-uid").asFile.setExecutable(true, false)
+        nativeDirectory.file("faf-uid").asFile.setExecutable(true, false)
     }
 }
 
@@ -248,8 +249,9 @@ val downloadMacOsUid = tasks.register<Download>("downloadMacOsUid") {
     src("https://github.com/FAForever/uid/releases/download/$fafUidVersion/faf-uid-macos")
     dest(nativeDir.map { it.file("faf-uid-macos") })
     onlyIfNewer(true)
+    val nativeDirectory = nativeDir.get()
     doLast {
-        val macosUid = nativeDir.get().file("faf-uid-macos").asFile
+        val macosUid = nativeDirectory.file("faf-uid-macos").asFile
         // On macOS hosts, downloaded binaries get tagged with
         // `com.apple.quarantine` and Gatekeeper blocks execution until
         // the xattr is removed. Strip it on macOS builds; the command
