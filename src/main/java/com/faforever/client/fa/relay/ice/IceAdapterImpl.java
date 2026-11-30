@@ -234,17 +234,17 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     List<String> standardIceOptions = List.of(
         "-cp", classpath,
         "com.faforever.iceadapter.IceAdapter",
-        "--id", String.valueOf(currentPlayer.getId()),
+        "--user-id", String.valueOf(currentPlayer.getId()),
         "--game-id", String.valueOf(gameId),
-        "--login", currentPlayer.getUsername(),
+        "--user-name", currentPlayer.getUsername(),
         "--rpc-port", String.valueOf(adapterPort), "--gpgnet-port", String.valueOf(gpgPort), "--access-token",
-        tokenRetriever.getRefreshedTokenValue().block(), "--icebreaker-base-url",
+        tokenRetriever.getRefreshedTokenValue().block(), "--api-root",
         clientProperties.getApi().getBaseUrl() + "/ice");
 
     cmd.addAll(standardIceOptions);
 
     if (forceRelay) {
-      cmd.add("--force-relay");
+      cmd.add("--force-turn-relay");
       log.debug("Forcing ice adapter relay connection");
     }
 
