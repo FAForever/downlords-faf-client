@@ -47,7 +47,7 @@ commons-validator = { module = "commons-validator:commons-validator", version = 
 q-builders = { module = "com.github.rutledgepaulv:q-builders", version = "1.6" }
 jskills = { module = "de.gesundkrank.jskills:jskills", version = "1.1" }
 jsonapi-converter = { module = "com.github.jasminb:jsonapi-converter", version = "0.15" }
-fxstage = { module = "io.github.micheljung:fxstage", version = "0.9.1" }
+fxstage = { module = "io.github.micheljung:fxstage", version = "0.9.2" }
 jfx-waitomo-theme = { module = "io.github.micheljung:jfx-waitomo-theme", version = "0.3.0" }
 irc-client = { module = "org.kitteh.irc:client-lib", version = "9.0.0" }
 mapstruct-core = { module = "org.mapstruct:mapstruct", version.ref = "mapstruct" }
