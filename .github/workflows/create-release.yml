@@ -139,7 +139,7 @@ jobs:
           
       - name: Upload to Mirror
         if: github.event.inputs.release_type == 'Production'
-        uses: bayssmekanique/action-simple-file-upload@v1
+        uses: bayssmekanique/action-simple-file-upload@v2
         with:
           user: ${{ secrets.FTP_MIRROR_USERNAME }}
           password: ${{ secrets.FTP_MIRROR_PASSWORD }}
