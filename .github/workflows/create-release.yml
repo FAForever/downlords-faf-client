@@ -136,16 +136,6 @@ jobs:
           generateReleaseNotes: true
           token: ${{ secrets.GITHUB_TOKEN }}
           artifacts: build/install4j/faf_*
-          
-      - name: Upload to Mirror
-        if: github.event.inputs.release_type == 'Production'
-        uses: bayssmekanique/action-simple-file-upload@v1
-        with:
-          user: ${{ secrets.FTP_MIRROR_USERNAME }}
-          password: ${{ secrets.FTP_MIRROR_PASSWORD }}
-          host: ${{ secrets.FTP_MIRROR_HOST }}
-          src: ${{ steps.artifact_paths.outputs.WINDOWS_EXE }}
-          dest: ${{ steps.artifact_paths.outputs.WINDOWS_EXE_NAME }}
 
       - name: Upload to R2
         env:
