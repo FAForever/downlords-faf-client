@@ -147,11 +147,11 @@ public class IceAdapterImplTest extends ServiceTest {
     assertTrue(command.get(6).contains("faf-ice-adapter-3.3.14.jar"));
     assertTrue(command.get(6).contains("javafx-"));
     assertEquals("com.faforever.iceadapter.IceAdapter", command.get(7));
-    assertEquals("--id", command.get(8));
+    assertEquals("--user-id", command.get(8));
     assertEquals(String.valueOf(currentPlayer.getId()), command.get(9));
     assertEquals("--game-id", command.get(10));
     assertEquals(String.valueOf(4711), command.get(11));
-    assertEquals("--login", command.get(12));
+    assertEquals("--user-name", command.get(12));
     assertEquals(currentPlayer.getUsername(), command.get(13));
     assertEquals("--rpc-port", command.get(14));
     assertEquals(String.valueOf(0), command.get(15));
@@ -159,7 +159,7 @@ public class IceAdapterImplTest extends ServiceTest {
     assertEquals(String.valueOf(0), command.get(17));
     assertEquals("--access-token", command.get(18));
     assertEquals("someToken", command.get(19));
-    assertEquals("--icebreaker-base-url", command.get(20));
+    assertEquals("--api-root", command.get(20));
     assertEquals("http://faf-api/ice", command.get(21));
     assertEquals("--debug-window", command.get(22));
     assertEquals("--info-window", command.get(23));
@@ -196,7 +196,7 @@ public class IceAdapterImplTest extends ServiceTest {
 
     List<String> command = instance.buildCommand(Path.of("faf-ice-adapter-3.3.14.jar"), 0, 0, 4711, true);
 
-    assertTrue(command.contains("--force-relay"));
+    assertTrue(command.contains("--force-turn-relay"));
   }
 
   @Test
