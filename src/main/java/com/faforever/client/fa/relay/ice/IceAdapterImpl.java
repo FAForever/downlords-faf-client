@@ -155,28 +155,52 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
                          throw new CompletionException("Unable to find open port for ICE and GPG", exception);
                        }
 
-                       AotMode aotMode = selectAotMode(iceAdapterJar);
-                       List<String> cmd = buildCommand(iceAdapterJar, aotMode.jvmOption(), adapterPort, gpgPort, gameId,
-                                                       forceRelay);
-                       try {
-                         Process process = startIceAdapterProcess(workDirectory, cmd);
-                         if (aotMode.trainingOutput() != null) {
-                           process.onExit()
-                                  .thenAccept(
-                                      finished -> completeAotTraining(finished.exitValue(), aotMode.trainingOutput(),
-                                                                      aotMode.aotCache()));
-                         }
-                       } catch (IOException e) {
-                         if (aotMode.trainingOutput() != null) {
-                           aotCachesInTraining.remove(aotMode.aotCache());
-                         }
-                         throw new CompletionException(e);
-                       }
+                       launchIceAdapterProcess(iceAdapterJar, workDirectory, adapterPort, gpgPort, gameId, forceRelay);
 
                        initializeIceAdapterConnection(adapterPort);
 
                        return gpgPort;
                      });
+  }
+
+  /**
+   * Builds the command and starts the ICE adapter process. If this launch records the AOT cache but the process cannot
+   * be started, the recording is abandoned so that a later launch records it again. Once the process has started, its
+   * exit completes the recording instead.
+   */
+  @VisibleForTesting
+  void launchIceAdapterProcess(Path iceAdapterJar, Path workDirectory, int adapterPort, int gpgPort, int gameId,
+                               boolean forceRelay) {
+    AotMode aotMode = selectAotMode(iceAdapterJar);
+    Process process;
+    try {
+      List<String> cmd = buildCommand(iceAdapterJar, aotMode.jvmOption(), adapterPort, gpgPort, gameId, forceRelay);
+      process = createIceAdapterProcessBuilder(workDirectory, cmd).start();
+    } catch (IOException | RuntimeException e) {
+      abandonAotTraining(aotMode);
+      throw e instanceof CompletionException completionException ? completionException : new CompletionException(e);
+    }
+
+    if (aotMode.trainingOutput() != null) {
+      process.onExit()
+             .thenAccept(
+                 finished -> completeAotTraining(finished.exitValue(), aotMode.trainingOutput(), aotMode.aotCache()));
+    }
+    handleIceAdapterProcess(process);
+  }
+
+  /** Releases the recording of a launch that never started, deleting anything already written for it. */
+  private void abandonAotTraining(AotMode aotMode) {
+    if (aotMode.trainingOutput() == null) {
+      return;
+    }
+
+    aotCachesInTraining.remove(aotMode.aotCache());
+    try {
+      Files.deleteIfExists(aotMode.trainingOutput());
+    } catch (IOException e) {
+      log.warn("Could not delete recorded ICE adapter AOT cache `{}`", aotMode.trainingOutput(), e);
+    }
   }
 
   /**
@@ -244,7 +268,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     }
   }
 
-  private Process startIceAdapterProcess(Path workDirectory, List<String> cmd) throws IOException {
+  private ProcessBuilder createIceAdapterProcessBuilder(Path workDirectory, List<String> cmd) {
     ProcessBuilder processBuilder = new ProcessBuilder();
     processBuilder.directory(workDirectory.toFile());
     processBuilder.command(cmd);
@@ -252,12 +276,14 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
         .put("LOG_DIR", operatingSystem.getLoggingDirectory().resolve("iceAdapterLogs").toAbsolutePath().toString());
 
     log.info("Starting ICE adapter with command: {}", cmd);
-    boolean advancedIceLogEnabled = preferences.isAdvancedIceLogEnabled();
-    if (advancedIceLogEnabled) {
+    if (preferences.isAdvancedIceLogEnabled()) {
       advancedLogger.info("\n\n");
     }
+    return processBuilder;
+  }
 
-    Process process = processBuilder.start();
+  private void handleIceAdapterProcess(Process process) {
+    boolean advancedIceLogEnabled = preferences.isAdvancedIceLogEnabled();
     process.onExit().thenAccept(finished -> {
       int exitCode = finished.exitValue();
       if (exitCode == 0) {
@@ -276,7 +302,6 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
         advancedLogger.error(msg);
       }
     });
-    return process;
   }
 
   @VisibleForTesting

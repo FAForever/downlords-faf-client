@@ -13,6 +13,7 @@ import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
+import com.faforever.client.preferences.Preferences;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.commons.api.dto.CoturnServer;
@@ -31,16 +32,20 @@ import org.springframework.beans.factory.ObjectFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -70,6 +75,8 @@ public class IceAdapterImplTest extends ServiceTest {
   private ObjectFactory<IceAdapterCallbacks> iceAdapterCallbacksFactory;
   @Mock
   private IceService iceService;
+  @Spy
+  private Preferences preferences;
 
   @Mock
   private IceAdapterApi iceAdapterApi;
@@ -281,6 +288,50 @@ public class IceAdapterImplTest extends ServiceTest {
 
     assertFalse(Files.exists(aotCache));
     verify(iceService, never()).deleteStaleAotCaches(any());
+  }
+
+  @Test
+  public void testLaunchClearsTrainingWhenBuildingCommandFails(@TempDir Path tempDir) throws Exception {
+    Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
+    Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot-jvm-25.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot-jvm-25.aot.1234.training");
+    when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
+    when(iceService.newAotTrainingOutput(aotCache)).thenAnswer(_ -> Files.createFile(trainingOutput));
+    when(operatingSystem.getJavaExecutablePath()).thenReturn(tempDir.resolve("java"));
+    when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
+    when(tokenRetriever.getRefreshedTokenValue()).thenReturn(Mono.error(new IllegalStateException("no token")));
+
+    assertThrows(CompletionException.class,
+                 () -> instance.launchIceAdapterProcess(iceAdapterJar, tempDir, 0, 0, 4711, false));
+
+    assertFalse(Files.exists(trainingOutput));
+    verify(iceService, never()).deleteStaleAotCaches(any());
+    // The training is released, so the next launch records again
+    Files.deleteIfExists(trainingOutput);
+    assertEquals(trainingOutput, instance.selectAotMode(iceAdapterJar).trainingOutput());
+  }
+
+  @Test
+  public void testLaunchClearsTrainingWhenStartingProcessFails(@TempDir Path tempDir) throws Exception {
+    Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
+    Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot-jvm-25.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot-jvm-25.aot.1234.training");
+    when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
+    when(iceService.newAotTrainingOutput(aotCache)).thenAnswer(_ -> Files.createFile(trainingOutput));
+    clientProperties.getApi().setBaseUrl("http://faf-api");
+    when(operatingSystem.getJavaExecutablePath()).thenReturn(tempDir.resolve("does-not-exist-java"));
+    when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
+    when(tokenRetriever.getRefreshedTokenValue()).thenReturn(Mono.just("someToken"));
+    preferences.setAdvancedIceLogEnabled(true);
+
+    CompletionException exception = assertThrows(CompletionException.class,
+                                                 () -> instance.launchIceAdapterProcess(iceAdapterJar, tempDir, 0, 0,
+                                                                                        4711, false));
+
+    assertInstanceOf(IOException.class, exception.getCause());
+    assertFalse(Files.exists(trainingOutput));
+    verify(iceService, never()).deleteStaleAotCaches(any());
+    assertEquals(trainingOutput, instance.selectAotMode(iceAdapterJar).trainingOutput());
   }
 
   @Test

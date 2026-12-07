@@ -218,11 +218,12 @@ public class IceServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testGetAotCachePathIsBoundToIceAdapterAndClientVersion() {
+  public void testGetAotCachePathIsBoundToIceAdapterClientAndJvmVersion() {
     Path aotCache = instance.getAotCachePath(instance.getIceAdapterJarPath("3.3.14"));
 
+    String jvmVersion = Runtime.version().toString().replaceAll("[^A-Za-z0-9._-]", "_");
     assertEquals(instance.getIceAdapterJarPath("3.3.14").toAbsolutePath().getParent(), aotCache.getParent());
-    assertEquals("faf-ice-adapter-3.3.14-client-" + Version.getCurrentVersion() + ".aot",
+    assertEquals("faf-ice-adapter-3.3.14-client-" + Version.getCurrentVersion() + "-jvm-" + jvmVersion + ".aot",
                  aotCache.getFileName().toString());
   }
 

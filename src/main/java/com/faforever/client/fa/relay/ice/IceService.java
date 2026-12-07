@@ -37,7 +37,7 @@ public class IceService {
 
   private static final String ICE_ADAPTER_JAR_FILENAME_FORMAT = "faf-ice-adapter-%s.jar";
   private static final Pattern ICE_ADAPTER_JAR_FILENAME_PATTERN = Pattern.compile("faf-ice-adapter-(.+)\\.jar");
-  private static final String AOT_CACHE_FILENAME_FORMAT = "faf-ice-adapter-%s-client-%s.aot";
+  private static final String AOT_CACHE_FILENAME_FORMAT = "faf-ice-adapter-%s-client-%s-jvm-%s.aot";
   private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
   private static final String AOT_TRAINING_FILE_EXTENSION = ".training";
   private static final String AOT_FILENAME_PREFIX = "faf-ice-adapter-";
@@ -122,13 +122,14 @@ public class IceService {
   }
 
   /**
-   * Returns the path of the AOT cache for the given ICE adapter jar. The cache is bound to both the ICE adapter version
-   * and the client version, as the client provides the JVM and the JavaFX jars on the ICE adapter's classpath.
+   * Returns the path of the AOT cache for the given ICE adapter jar. The cache is bound to the ICE adapter version, the
+   * client version, as the client provides the JavaFX jars on the ICE adapter's classpath, and the JVM version, as the
+   * ICE adapter runs on the client's JVM and a cache is only usable by the exact JVM that created it.
    */
   public Path getAotCachePath(Path iceAdapterJar) {
     String iceAdapterVersion = getIceAdapterJarVersion(iceAdapterJar).toString();
-    String fileName = String.format(AOT_CACHE_FILENAME_FORMAT, iceAdapterVersion, Version.getCurrentVersion())
-                            .replaceAll("[^A-Za-z0-9._-]", "_");
+    String fileName = String.format(AOT_CACHE_FILENAME_FORMAT, iceAdapterVersion, Version.getCurrentVersion(),
+                                    Runtime.version()).replaceAll("[^A-Za-z0-9._-]", "_");
     return iceAdapterJar.toAbsolutePath().resolveSibling(fileName);
   }
 
