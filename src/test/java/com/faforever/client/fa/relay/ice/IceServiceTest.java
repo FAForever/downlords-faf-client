@@ -236,12 +236,38 @@ public class IceServiceTest extends ServiceTest {
   public void testDeleteStaleAotCaches() throws Exception {
     Path iceAdapterJar = createLocalIceAdapterJar("3.3.14");
     Path currentAotCache = Files.createFile(instance.getAotCachePath(iceAdapterJar));
+    Path currentTraining = Files.createFile(
+        currentAotCache.resolveSibling(currentAotCache.getFileName() + ".1.training"));
     Path staleAotCache = Files.createFile(iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot"));
+    Path staleTraining = Files.createFile(
+        iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot.2.training"));
+    Path otherFile = Files.createFile(iceAdapterJar.resolveSibling("other.aot"));
 
     instance.deleteStaleAotCaches(currentAotCache);
 
     assertTrue(Files.exists(currentAotCache));
+    assertTrue(Files.exists(currentTraining));
     assertTrue(Files.exists(iceAdapterJar));
+    assertTrue(Files.exists(otherFile));
     assertFalse(Files.exists(staleAotCache));
+    assertFalse(Files.exists(staleTraining));
+  }
+
+  @Test
+  public void testNewAotTrainingOutputIsUniqueAndRemovesLeftovers() throws Exception {
+    Path iceAdapterJar = createLocalIceAdapterJar("3.3.14");
+    Path aotCache = instance.getAotCachePath(iceAdapterJar);
+    Path leftover = Files.createFile(aotCache.resolveSibling(aotCache.getFileName() + ".old.training"));
+    Path otherCache = Files.createFile(iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot"));
+
+    Path first = instance.newAotTrainingOutput(aotCache);
+    Path second = instance.newAotTrainingOutput(aotCache);
+
+    assertNotEquals(first, second);
+    assertEquals(aotCache.getParent(), first.getParent());
+    assertTrue(first.getFileName().toString().startsWith(aotCache.getFileName() + "."));
+    assertTrue(first.getFileName().toString().endsWith(".training"));
+    assertFalse(Files.exists(leftover));
+    assertTrue(Files.exists(otherCache));
   }
 }

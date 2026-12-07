@@ -47,9 +47,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import static java.util.Arrays.asList;
@@ -63,10 +60,6 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   private static final int CONNECTION_ATTEMPTS = 50;
   private static final int CONNECTION_ATTEMPT_DELAY_MILLIS = 250;
   private static final String ICE_ADAPTER_MAIN_CLASS = "com.faforever.iceadapter.IceAdapter";
-  private static final int AOT_TRAINING_TIMEOUT_SECONDS = 120;
-  private static final int AOT_TRAINING_GAME_ID = 0;
-  /** Nothing listens here, so the training run does not register a fake game with the real telemetry server. */
-  private static final String AOT_TRAINING_TELEMETRY_SERVER = "ws://localhost:1";
 
   private static final Logger advancedLogger = LoggerFactory.getLogger("faf-ice-adapter-advanced");
 
@@ -84,8 +77,8 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   private final IceService iceService;
 
   private final IceAdapterApi iceAdapterProxy = newIceAdapterProxy();
-  /** AOT caches whose training run failed in this session, so a failing training run does not delay every launch. */
-  private final Set<Path> failedAotCaches = ConcurrentHashMap.newKeySet();
+  /** AOT caches currently being recorded by a running ICE adapter, so only one run records each cache. */
+  private final Set<Path> aotCachesInTraining = ConcurrentHashMap.newKeySet();
   private GameType gameType;
   private volatile JsonRpcPeer peer;
 
@@ -148,18 +141,35 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     return iceService.getNewestIceAdapter(forgedAlliancePrefs.isUseIceAdapterPreRelease())
                      .toFuture()
                      .thenApplyAsync(iceAdapterJar -> {
-                       Path workDirectory = getWorkDirectory();
-                       Path aotCache = ensureAotCache(iceAdapterJar, workDirectory);
+                       Path workDirectory = Path.of(System.getProperty("nativeDir", "lib")).toAbsolutePath();
 
-                       int[] ports = findFreePorts();
-                       int adapterPort = ports[0];
-                       int gpgPort = ports[1];
+                       int adapterPort;
+                       int gpgPort;
+                       try (
+                           ServerSocket adapterTestSocket = new ServerSocket(0);
+                           ServerSocket gpgTestSocket = new ServerSocket(0)
+                       ) {
+                         adapterPort = adapterTestSocket.getLocalPort();
+                         gpgPort = gpgTestSocket.getLocalPort();
+                       } catch (IOException exception) {
+                         throw new CompletionException("Unable to find open port for ICE and GPG", exception);
+                       }
 
-                       List<String> cmd = buildCommand(iceAdapterJar, aotCache, adapterPort, gpgPort, gameId,
+                       AotMode aotMode = selectAotMode(iceAdapterJar);
+                       List<String> cmd = buildCommand(iceAdapterJar, aotMode.jvmOption(), adapterPort, gpgPort, gameId,
                                                        forceRelay);
                        try {
-                         startIceAdapterProcess(workDirectory, cmd);
+                         Process process = startIceAdapterProcess(workDirectory, cmd);
+                         if (aotMode.trainingOutput() != null) {
+                           process.onExit()
+                                  .thenAccept(
+                                      finished -> completeAotTraining(finished.exitValue(), aotMode.trainingOutput(),
+                                                                      aotMode.aotCache()));
+                         }
                        } catch (IOException e) {
+                         if (aotMode.trainingOutput() != null) {
+                           aotCachesInTraining.remove(aotMode.aotCache());
+                         }
                          throw new CompletionException(e);
                        }
 
@@ -169,124 +179,72 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
                      });
   }
 
-  private static Path getWorkDirectory() {
-    return Path.of(System.getProperty("nativeDir", "lib")).toAbsolutePath();
-  }
-
-  /** Returns two open ports, the first for the RPC server and the second for the GPGNet server. */
-  private static int[] findFreePorts() {
-    try (
-        ServerSocket adapterTestSocket = new ServerSocket(0); ServerSocket gpgTestSocket = new ServerSocket(0)
-    ) {
-      return new int[]{adapterTestSocket.getLocalPort(), gpgTestSocket.getLocalPort()};
-    } catch (IOException exception) {
-      throw new CompletionException("Unable to find open port for ICE and GPG", exception);
-    }
-  }
-
   /**
-   * Returns the AOT cache for the given ICE adapter jar, creating it with a training run first if it does not exist
-   * yet. Returns {@code null} if no cache is available, in which case the ICE adapter is launched without one.
+   * How a launch of the ICE adapter uses the AOT cache: it either uses an existing cache, records a new one, or (if
+   * another running adapter is already recording it) does neither.
+   *
+   * @param jvmOption the JVM option to pass, {@code null} for none
+   * @param trainingOutput the file the JVM records the cache to, {@code null} if this launch does not record
    */
   @VisibleForTesting
-  synchronized Path ensureAotCache(Path iceAdapterJar, Path workDirectory) {
+  record AotMode(String jvmOption, Path aotCache, Path trainingOutput) {}
+
+  /**
+   * Uses the AOT cache of the given ICE adapter jar if it exists. Otherwise this launch becomes the training run: the
+   * JVM records the cache while the adapter runs as usual and writes it on exit, so the game start is not delayed.
+   */
+  @VisibleForTesting
+  AotMode selectAotMode(Path iceAdapterJar) {
     Path aotCache = iceService.getAotCachePath(iceAdapterJar);
     if (Files.isRegularFile(aotCache)) {
-      return aotCache;
+      return new AotMode("-XX:AOTCache=" + aotCache.toAbsolutePath(), aotCache, null);
     }
 
-    if (failedAotCaches.contains(aotCache)) {
-      return null;
+    if (!aotCachesInTraining.add(aotCache)) {
+      log.info("ICE adapter AOT cache `{}` is already being recorded, launching without it", aotCache);
+      return new AotMode(null, aotCache, null);
     }
 
     try {
-      runAotTraining(iceAdapterJar, aotCache, workDirectory);
-      iceService.deleteStaleAotCaches(aotCache);
-      return aotCache;
+      Path trainingOutput = iceService.newAotTrainingOutput(aotCache);
+      log.info("Recording ICE adapter AOT cache `{}` during this run", aotCache);
+      return new AotMode("-XX:AOTCacheOutput=" + trainingOutput.toAbsolutePath(), aotCache, trainingOutput);
     } catch (IOException e) {
-      log.warn("Could not create ICE adapter AOT cache `{}`, launching without it", aotCache, e);
-      failedAotCaches.add(aotCache);
-      return null;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      log.warn("Interrupted while creating ICE adapter AOT cache `{}`, launching without it", aotCache, e);
-      return null;
+      aotCachesInTraining.remove(aotCache);
+      log.warn("Could not prepare recording of ICE adapter AOT cache `{}`, launching without it", aotCache, e);
+      return new AotMode(null, aotCache, null);
     }
   }
 
   /**
-   * Launches the ICE adapter as a training run that records an AOT cache. The run goes as far as connecting to the RPC
-   * port, as done before launching a game, then tells the adapter to quit. The JVM writes the cache when it exits.
+   * Moves the cache recorded by a training run into place once the adapter has exited. The JVM writes the cache to a
+   * temporary file so a partially written cache is never used.
    */
-  private void runAotTraining(Path iceAdapterJar, Path aotCache,
-                              Path workDirectory) throws IOException, InterruptedException {
-    log.info("Creating ICE adapter AOT cache `{}`", aotCache);
-    // The JVM writes to a temporary file which is only moved into place once complete, so a partial cache is never used
-    String aotCacheFileName = aotCache.getFileName().toString();
-    Path trainingOutput = aotCache.resolveSibling(
-        aotCacheFileName.substring(0, aotCacheFileName.length() - ".aot".length()) + "-training.aot");
-    Files.createDirectories(aotCache.getParent());
-    Files.deleteIfExists(trainingOutput);
-
-    int[] ports = findFreePorts();
-    int adapterPort = ports[0];
-    int gpgPort = ports[1];
-
-    List<String> cmd = buildTrainingCommand(iceAdapterJar, trainingOutput, adapterPort, gpgPort);
-    ProcessBuilder processBuilder = new ProcessBuilder();
-    processBuilder.directory(workDirectory.toFile());
-    processBuilder.command(cmd);
-    processBuilder.environment()
-                  .put("LOG_DIR", operatingSystem.getLoggingDirectory()
-                                                 .resolve("iceAdapterLogs")
-                                                 .resolve("aotTraining")
-                                                 .toAbsolutePath()
-                                                 .toString());
-
-    log.debug("Starting ICE adapter AOT training run with command: {}", cmd);
-    Process process = processBuilder.start();
-    OsUtils.gobbleLines(process.getInputStream(), msg -> log.debug("ICE adapter AOT training: {}", msg));
-    OsUtils.gobbleLines(process.getErrorStream(), msg -> log.debug("ICE adapter AOT training: {}", msg));
-
+  @VisibleForTesting
+  void completeAotTraining(int exitCode, Path trainingOutput, Path aotCache) {
     try {
-      // Calls from the training adapter must not reach the real callbacks, so a handler without methods is used
-      JsonRpcPeer trainingPeer = connectToIceAdapter(adapterPort, new Object(), process);
-      if (trainingPeer == null) {
-        throw new IOException("Could not connect to the ICE adapter AOT training run");
+      if (exitCode != 0) {
+        log.warn("ICE adapter exited with code {}, discarding recorded AOT cache", exitCode);
+      } else if (!Files.isRegularFile(trainingOutput) || Files.size(trainingOutput) == 0) {
+        log.warn("ICE adapter did not write an AOT cache to `{}`", trainingOutput);
+      } else {
+        Files.move(trainingOutput, aotCache, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        log.info("Created ICE adapter AOT cache `{}`", aotCache);
+        iceService.deleteStaleAotCaches(aotCache);
       }
-
-      try (trainingPeer) {
-        trainingPeer.sendRequest("setLobbyInitMode", List.of("normal"), void.class)
-                    .get(AOT_TRAINING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        // The adapter may exit before answering, so the result is irrelevant
-        trainingPeer.sendRequest("quit", List.of(), void.class).exceptionally(_ -> null);
-
-        // Writing the cache happens on exit and can take a while
-        if (!process.waitFor(AOT_TRAINING_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-          throw new IOException("ICE adapter AOT training run did not exit in time");
-        }
-      } catch (ExecutionException | TimeoutException e) {
-        throw new IOException("ICE adapter AOT training run did not respond", e);
-      }
-
-      if (process.exitValue() != 0) {
-        throw new IOException("ICE adapter AOT training run exited with code " + process.exitValue());
-      }
-      if (!Files.isRegularFile(trainingOutput) || Files.size(trainingOutput) == 0) {
-        throw new IOException("ICE adapter AOT training run did not write a cache");
-      }
-
-      Files.move(trainingOutput, aotCache, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-      log.info("Created ICE adapter AOT cache `{}`", aotCache);
+    } catch (IOException e) {
+      log.warn("Could not store ICE adapter AOT cache `{}`", aotCache, e);
     } finally {
-      if (process.isAlive()) {
-        process.destroyForcibly();
+      aotCachesInTraining.remove(aotCache);
+      try {
+        Files.deleteIfExists(trainingOutput);
+      } catch (IOException e) {
+        log.warn("Could not delete recorded ICE adapter AOT cache `{}`", trainingOutput, e);
       }
-      Files.deleteIfExists(trainingOutput);
     }
   }
 
-  private void startIceAdapterProcess(Path workDirectory, List<String> cmd) throws IOException {
+  private Process startIceAdapterProcess(Path workDirectory, List<String> cmd) throws IOException {
     ProcessBuilder processBuilder = new ProcessBuilder();
     processBuilder.directory(workDirectory.toFile());
     processBuilder.command(cmd);
@@ -318,30 +276,17 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
         advancedLogger.error(msg);
       }
     });
+    return process;
   }
 
   @VisibleForTesting
   void initializeIceAdapterConnection(int adapterPort) {
-    JsonRpcPeer connectedPeer = connectToIceAdapter(adapterPort, iceAdapterCallbacksFactory.getObject(), null);
-    if (connectedPeer != null) {
-      peer = connectedPeer;
-      setLobbyInitMode();
-    }
-  }
-
-  /**
-   * Connects to the RPC port of an ICE adapter, retrying while it starts up. Gives up early if the given process (when
-   * not {@code null}) exits. Returns {@code null} if no connection could be established.
-   */
-  private JsonRpcPeer connectToIceAdapter(int adapterPort, Object handler, Process process) {
     for (int attempt = 0; attempt < CONNECTION_ATTEMPTS; attempt++) {
-      if (process != null && !process.isAlive()) {
-        log.warn("ICE adapter exited before a connection could be established");
-        return null;
-      }
-
       try {
-        return JsonRpcPeer.connect("localhost", adapterPort, handler);
+        peer = JsonRpcPeer.connect("localhost", adapterPort, iceAdapterCallbacksFactory.getObject());
+
+        setLobbyInitMode();
+        break;
       } catch (IOException e) {
         log.warn("Could not connect to ICE adapter (attempt {}/{})", attempt + 1, CONNECTION_ATTEMPTS);
       }
@@ -351,24 +296,31 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
         Thread.sleep(CONNECTION_ATTEMPT_DELAY_MILLIS);
       } catch (InterruptedException e) {
         log.warn("Error while waiting for ice adapter", e);
-        Thread.currentThread().interrupt();
-        return null;
       }
     }
-    return null;
   }
 
   @VisibleForTesting
-  List<String> buildCommand(Path iceAdapterJar, Path aotCache, int adapterPort, int gpgPort, int gameId,
+  List<String> buildCommand(Path iceAdapterJar, String aotOption, int adapterPort, int gpgPort, int gameId,
                             boolean forceRelay) {
     PlayerInfo currentPlayer = playerService.getCurrentPlayer();
 
-    List<String> cmd = buildJvmCommand();
-    if (aotCache != null) {
-      cmd.add("-XX:AOTCache=" + aotCache.toAbsolutePath());
+    String classpath = iceAdapterJar.toAbsolutePath() + JavaUtil.CLASSPATH_SEPARATOR + getJavaFXClassPathJars();
+
+    List<String> cmd = new ArrayList<>();
+    cmd.add(operatingSystem.getJavaExecutablePath().toAbsolutePath().toString());
+
+    cmd.addAll(List.of("-XX:+UseZGC", "-Xms128m", "-Xmx512m"));
+
+    if (!forgedAlliancePrefs.isAllowIpv6()) {
+      cmd.add("-Dorg.ice4j.ipv6.DISABLED=true");
     }
 
-    List<String> standardIceOptions = List.of("-cp", buildClasspath(iceAdapterJar), ICE_ADAPTER_MAIN_CLASS,
+    if (aotOption != null) {
+      cmd.add(aotOption);
+    }
+
+    List<String> standardIceOptions = List.of("-cp", classpath, ICE_ADAPTER_MAIN_CLASS,
         "--user-id", String.valueOf(currentPlayer.getId()),
         "--game-id", String.valueOf(gameId),
         "--user-name", currentPlayer.getUsername(),
@@ -389,43 +341,6 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     }
 
     return cmd;
-  }
-
-  /**
-   * Builds the command of an AOT training run. The JVM options and classpath match the ones of {@link #buildCommand},
-   * as the cache is only usable with a matching classpath. No access token is passed, so the training run does not
-   * authenticate against the ICE-Breaker API, and telemetry goes to an address where nothing listens.
-   */
-  @VisibleForTesting
-  List<String> buildTrainingCommand(Path iceAdapterJar, Path aotCacheOutput, int adapterPort, int gpgPort) {
-    PlayerInfo currentPlayer = playerService.getCurrentPlayer();
-
-    List<String> cmd = buildJvmCommand();
-    cmd.add("-XX:AOTCacheOutput=" + aotCacheOutput.toAbsolutePath());
-    cmd.addAll(List.of("-cp", buildClasspath(iceAdapterJar), ICE_ADAPTER_MAIN_CLASS, "--id",
-                       String.valueOf(currentPlayer.getId()), "--game-id", String.valueOf(AOT_TRAINING_GAME_ID),
-                       "--login", currentPlayer.getUsername(), "--rpc-port", String.valueOf(adapterPort),
-                       "--gpgnet-port", String.valueOf(gpgPort), "--icebreaker-base-url",
-                       clientProperties.getApi().getBaseUrl() + "/ice", "--telemetry-server",
-                       AOT_TRAINING_TELEMETRY_SERVER));
-    return cmd;
-  }
-
-  private List<String> buildJvmCommand() {
-    List<String> cmd = new ArrayList<>();
-    cmd.add(operatingSystem.getJavaExecutablePath().toAbsolutePath().toString());
-
-    cmd.addAll(List.of("-XX:+UseZGC", "-Xms128m", "-Xmx512m"));
-
-    if (!forgedAlliancePrefs.isAllowIpv6()) {
-      cmd.add("-Dorg.ice4j.ipv6.DISABLED=true");
-    }
-
-    return cmd;
-  }
-
-  private String buildClasspath(Path iceAdapterJar) {
-    return iceAdapterJar.toAbsolutePath() + JavaUtil.CLASSPATH_SEPARATOR + getJavaFXClassPathJars();
   }
 
   private String getJavaFXClassPathJars() {

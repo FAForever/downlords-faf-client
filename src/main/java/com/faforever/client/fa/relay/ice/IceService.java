@@ -23,6 +23,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -37,6 +39,8 @@ public class IceService {
   private static final Pattern ICE_ADAPTER_JAR_FILENAME_PATTERN = Pattern.compile("faf-ice-adapter-(.+)\\.jar");
   private static final String AOT_CACHE_FILENAME_FORMAT = "faf-ice-adapter-%s-client-%s.aot";
   private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
+  private static final String AOT_TRAINING_FILE_EXTENSION = ".training";
+  private static final String AOT_FILENAME_PREFIX = "faf-ice-adapter-";
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
@@ -129,25 +133,42 @@ public class IceService {
   }
 
   /**
-   * Deletes all AOT caches in the ICE adapter directory except the given one, as caches of other ICE adapter or client
-   * versions can never be used again.
+   * Returns a new, unique file for an ICE adapter run to record the given AOT cache to. Leftovers of earlier recordings
+   * of the same cache, e.g. from a client that exited before its ICE adapter, are deleted first.
+   */
+  public Path newAotTrainingOutput(Path aotCache) throws IOException {
+    Path iceAdapterDirectory = aotCache.toAbsolutePath().getParent();
+    Files.createDirectories(iceAdapterDirectory);
+    String trainingPrefix = aotCache.getFileName() + ".";
+    deleteAotFiles(iceAdapterDirectory, fileName -> fileName.startsWith(trainingPrefix));
+    return iceAdapterDirectory.resolve(trainingPrefix + UUID.randomUUID() + AOT_TRAINING_FILE_EXTENSION);
+  }
+
+  /**
+   * Deletes all AOT caches and recordings in the ICE adapter directory other than those of the given cache, as caches
+   * of other ICE adapter or client versions can never be used again.
    */
   public void deleteStaleAotCaches(Path currentAotCache) {
-    Path iceAdapterDirectory = currentAotCache.toAbsolutePath().getParent();
+    String currentFileName = currentAotCache.getFileName().toString();
+    deleteAotFiles(currentAotCache.toAbsolutePath().getParent(),
+                   fileName -> fileName.startsWith(AOT_FILENAME_PREFIX) && fileName.contains(
+                       AOT_CACHE_FILE_EXTENSION) && !fileName.startsWith(currentFileName));
+  }
+
+  private void deleteAotFiles(Path iceAdapterDirectory, Predicate<String> fileNameFilter) {
     if (!Files.isDirectory(iceAdapterDirectory)) {
       return;
     }
 
     try (Stream<Path> files = Files.list(iceAdapterDirectory)) {
-      files.filter(Files::isRegularFile)
-           .filter(file -> file.getFileName().toString().endsWith(AOT_CACHE_FILE_EXTENSION))
-           .filter(file -> !file.getFileName().equals(currentAotCache.getFileName()))
+      files.filter(Files::isRegularFile).filter(file -> fileNameFilter.test(file.getFileName().toString()))
            .forEach(file -> {
              try {
                Files.delete(file);
-               log.info("Deleted stale ICE adapter AOT cache `{}`", file);
+               log.info("Deleted ICE adapter AOT file `{}`", file);
              } catch (IOException e) {
-               log.warn("Could not delete stale ICE adapter AOT cache `{}`", file, e);
+               // Can happen on Windows while another ICE adapter still writes or uses the file
+               log.warn("Could not delete ICE adapter AOT file `{}`", file, e);
              }
            });
     } catch (IOException e) {

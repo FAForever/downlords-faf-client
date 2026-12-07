@@ -46,7 +46,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class IceAdapterImplTest extends ServiceTest {
@@ -192,75 +191,95 @@ public class IceAdapterImplTest extends ServiceTest {
   }
 
   @Test
-  public void testBuildCommandWithAotCache() throws Exception {
+  public void testBuildCommandWithAotOption() throws Exception {
     clientProperties.getApi().setBaseUrl("http://faf-api");
     when(operatingSystem.getJavaExecutablePath()).thenReturn(Path.of("some", "path", "java"));
     when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
     when(tokenRetriever.getRefreshedTokenValue()).thenReturn(Mono.just("someToken"));
-    Path aotCache = Path.of("faf-ice-adapter-3.3.14-client-snapshot.aot");
+    String aotOption = "-XX:AOTCache=faf-ice-adapter-3.3.14-client-snapshot.aot";
 
-    List<String> command = instance.buildCommand(Path.of("faf-ice-adapter-3.3.14.jar"), aotCache, 0, 0, 4711, false);
+    List<String> command = instance.buildCommand(Path.of("faf-ice-adapter-3.3.14.jar"), aotOption, 0, 0, 4711, false);
 
-    String aotOption = "-XX:AOTCache=" + aotCache.toAbsolutePath();
     assertTrue(command.contains(aotOption));
-    assertTrue(command.indexOf(aotOption) < command.indexOf("com.faforever.iceadapter.IceAdapter"));
+    assertTrue(command.indexOf(aotOption) < command.indexOf("-cp"));
   }
 
   @Test
-  public void testBuildTrainingCommandMatchesLaunchCommand() throws Exception {
-    clientProperties.getApi().setBaseUrl("http://faf-api");
-    when(operatingSystem.getJavaExecutablePath()).thenReturn(Path.of("some", "path", "java"));
-    PlayerInfo currentPlayer = PlayerInfoBuilder.create().defaultValues().get();
-    when(playerService.getCurrentPlayer()).thenReturn(currentPlayer);
-    when(tokenRetriever.getRefreshedTokenValue()).thenReturn(Mono.just("someToken"));
-    Path iceAdapterJar = Path.of("faf-ice-adapter-3.3.14.jar");
-    Path aotCache = Path.of("faf-ice-adapter-3.3.14-client-snapshot.aot");
-    Path trainingOutput = Path.of("faf-ice-adapter-3.3.14-client-snapshot-training.aot");
-
-    List<String> launchCommand = instance.buildCommand(iceAdapterJar, aotCache, 1, 2, 4711, false);
-    List<String> trainingCommand = instance.buildTrainingCommand(iceAdapterJar, trainingOutput, 3, 4);
-
-    assertTrue(trainingCommand.contains("-XX:AOTCacheOutput=" + trainingOutput.toAbsolutePath()));
-    assertFalse(trainingCommand.contains("--access-token"));
-    assertFalse(trainingCommand.contains("someToken"));
-    assertTrue(trainingCommand.contains("--rpc-port"));
-    assertEquals("3", trainingCommand.get(trainingCommand.indexOf("--rpc-port") + 1));
-    assertEquals("0", trainingCommand.get(trainingCommand.indexOf("--game-id") + 1));
-    assertEquals("ws://localhost:1", trainingCommand.get(trainingCommand.indexOf("--telemetry-server") + 1));
-    assertFalse(launchCommand.contains("--telemetry-server"));
-
-    // The cache is only usable if JVM options and classpath match the launch command
-    int launchClasspathIndex = launchCommand.indexOf("-cp");
-    int trainingClasspathIndex = trainingCommand.indexOf("-cp");
-    assertEquals(launchCommand.get(launchClasspathIndex + 1), trainingCommand.get(trainingClasspathIndex + 1));
-    assertEquals(launchCommand.subList(0, launchClasspathIndex - 1),
-                 trainingCommand.subList(0, trainingClasspathIndex - 1));
-  }
-
-  @Test
-  public void testEnsureAotCacheUsesExistingCache(@TempDir Path tempDir) throws Exception {
+  public void testSelectAotModeUsesExistingCache(@TempDir Path tempDir) throws Exception {
     Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
     Path aotCache = Files.createFile(tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot"));
     when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
 
-    assertEquals(aotCache, instance.ensureAotCache(iceAdapterJar, tempDir));
-    verifyNoInteractions(playerService);
+    IceAdapterImpl.AotMode aotMode = instance.selectAotMode(iceAdapterJar);
+
+    assertEquals("-XX:AOTCache=" + aotCache.toAbsolutePath(), aotMode.jvmOption());
+    assertNull(aotMode.trainingOutput());
+    verify(iceService, never()).newAotTrainingOutput(any());
   }
 
   @Test
-  public void testEnsureAotCacheFallsBackWithoutCacheWhenTrainingFails(@TempDir Path tempDir) throws Exception {
+  public void testSelectAotModeRecordsCacheOnFirstRunOnly(@TempDir Path tempDir) throws Exception {
     Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
     Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot.1234.training");
     when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
-    clientProperties.getApi().setBaseUrl("http://faf-api");
-    when(operatingSystem.getJavaExecutablePath()).thenReturn(tempDir.resolve("does-not-exist-java"));
-    when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
+    when(iceService.newAotTrainingOutput(aotCache)).thenReturn(trainingOutput);
 
-    assertNull(instance.ensureAotCache(iceAdapterJar, tempDir));
-    // A failed training run is not retried within the same session
-    assertNull(instance.ensureAotCache(iceAdapterJar, tempDir));
+    IceAdapterImpl.AotMode firstRun = instance.selectAotMode(iceAdapterJar);
+    assertEquals("-XX:AOTCacheOutput=" + trainingOutput.toAbsolutePath(), firstRun.jvmOption());
+    assertEquals(trainingOutput, firstRun.trainingOutput());
 
-    verify(operatingSystem, times(1)).getJavaExecutablePath();
+    // While the first run still records, another run neither records nor uses a cache
+    IceAdapterImpl.AotMode concurrentRun = instance.selectAotMode(iceAdapterJar);
+    assertNull(concurrentRun.jvmOption());
+    assertNull(concurrentRun.trainingOutput());
+  }
+
+  @Test
+  public void testCompleteAotTrainingStoresCacheForLaterRuns(@TempDir Path tempDir) throws Exception {
+    Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
+    Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot.1234.training");
+    when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
+    when(iceService.newAotTrainingOutput(aotCache)).thenReturn(trainingOutput);
+
+    instance.selectAotMode(iceAdapterJar);
+    Files.writeString(trainingOutput, "cache");
+    instance.completeAotTraining(0, trainingOutput, aotCache);
+
+    assertEquals("cache", Files.readString(aotCache));
+    assertFalse(Files.exists(trainingOutput));
+    verify(iceService).deleteStaleAotCaches(aotCache);
+    assertEquals("-XX:AOTCache=" + aotCache.toAbsolutePath(), instance.selectAotMode(iceAdapterJar).jvmOption());
+  }
+
+  @Test
+  public void testCompleteAotTrainingDiscardsCacheOfFailedRun(@TempDir Path tempDir) throws Exception {
+    Path iceAdapterJar = tempDir.resolve("faf-ice-adapter-3.3.14.jar");
+    Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot.1234.training");
+    when(iceService.getAotCachePath(iceAdapterJar)).thenReturn(aotCache);
+    when(iceService.newAotTrainingOutput(aotCache)).thenReturn(trainingOutput);
+
+    instance.selectAotMode(iceAdapterJar);
+    Files.writeString(trainingOutput, "cache");
+    instance.completeAotTraining(1, trainingOutput, aotCache);
+
+    assertFalse(Files.exists(aotCache));
+    assertFalse(Files.exists(trainingOutput));
+    verify(iceService, never()).deleteStaleAotCaches(any());
+    // The next run records again
+    assertEquals(trainingOutput, instance.selectAotMode(iceAdapterJar).trainingOutput());
+  }
+
+  @Test
+  public void testCompleteAotTrainingWithoutWrittenCache(@TempDir Path tempDir) throws Exception {
+    Path aotCache = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot");
+    Path trainingOutput = tempDir.resolve("faf-ice-adapter-3.3.14-client-snapshot.aot.1234.training");
+
+    instance.completeAotTraining(0, trainingOutput, aotCache);
+
+    assertFalse(Files.exists(aotCache));
     verify(iceService, never()).deleteStaleAotCaches(any());
   }
 
