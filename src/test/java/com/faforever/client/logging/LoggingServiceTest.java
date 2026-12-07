@@ -1,11 +1,14 @@
 package com.faforever.client.logging;
 
+import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
+import com.faforever.client.player.PlayerService;
 import com.faforever.client.test.ServiceTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InjectMocks;
+import org.mockito.Mock;
 import org.mockito.Spy;
 
 import java.nio.file.Files;
@@ -18,17 +21,22 @@ import static org.mockito.Mockito.when;
 
 public class LoggingServiceTest extends ServiceTest {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game(_\\d*)?.log");
-  private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay(_\\d*)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
+  private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
 
   @InjectMocks
   private LoggingService instance;
   @Spy
   private OperatingSystem operatingSystem = new OsPosix();
+  @Mock
+  private PlayerService playerService;
 
 
   @BeforeEach
   public void setUp() throws Exception {
+    PlayerInfo playerInfo = new PlayerInfo();
+    playerInfo.setId(1);
+    when(playerService.getCurrentPlayer()).thenReturn(playerInfo);
     when(operatingSystem.getLoggingDirectory()).thenReturn(Path.of("."));
   }
 
@@ -49,7 +57,7 @@ public class LoggingServiceTest extends ServiceTest {
     Files.write(instance.getNewGameLogFile(1), new byte[]{});
     Thread.sleep(10);
     Files.write(instance.getNewGameLogFile(2), new byte[]{});
-    assertEquals("game_2.log", instance.getMostRecentGameLogFile().get().getFileName().toString());
+    assertEquals("game_1_2.log", instance.getMostRecentGameLogFile().get().getFileName().toString());
 
     Files.delete(instance.getNewGameLogFile(0));
     Files.delete(instance.getNewGameLogFile(1));

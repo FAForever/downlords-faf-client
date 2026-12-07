@@ -5,6 +5,7 @@ import ch.qos.logback.classic.joran.JoranConfigurator;
 import ch.qos.logback.core.joran.spi.JoranException;
 import com.faforever.client.fx.JavaFxUtil;
 import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.DeveloperPrefs;
 import javafx.beans.value.ChangeListener;
 import javafx.beans.value.WeakChangeListener;
@@ -31,10 +32,11 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class LoggingService implements InitializingBean {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game(_\\d*)?.log");
-  private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay(_\\d*)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
+  private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
   private static final int NUMBER_GAME_LOGS_STORED = 10;
 
+  private final PlayerService playerService;
   private final OperatingSystem operatingSystem;
   private final DeveloperPrefs developerPrefs;
   private final ChangeListener<String> logLevelChangeListener = (observable, oldValue, newValue) -> setLoggingLevel(newValue);
@@ -89,7 +91,10 @@ public class LoggingService implements InitializingBean {
     } catch (IOException e) {
       log.error("Could not list log directory", e);
     }
-    return operatingSystem.getLoggingDirectory().resolve(String.format(logPattern == REPLAY_LOG_PATTERN ? "replay_%d.log" : "game_%d.log", gameUID));
+    return operatingSystem.getLoggingDirectory()
+                          .resolve(
+                              String.format(logPattern == REPLAY_LOG_PATTERN ? "replay_%d_%d.log" : "game_%d_%d.log",
+                                            playerService.getCurrentPlayer().getId(), gameUID));
   }
 
   public Optional<Path> getMostRecentGameLogFile() {
