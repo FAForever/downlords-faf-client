@@ -5,6 +5,8 @@ name: Checks
 
 on:
   push:
+  merge_group:
+    branches: [ develop ]
   pull_request:
     branches: [ develop ]
 
