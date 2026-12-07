@@ -5,6 +5,7 @@ import com.faforever.client.config.ClientProperties;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.update.GitHubRelease;
+import com.faforever.client.update.Version;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,6 +35,8 @@ public class IceService {
 
   private static final String ICE_ADAPTER_JAR_FILENAME_FORMAT = "faf-ice-adapter-%s.jar";
   private static final Pattern ICE_ADAPTER_JAR_FILENAME_PATTERN = Pattern.compile("faf-ice-adapter-(.+)\\.jar");
+  private static final String AOT_CACHE_FILENAME_FORMAT = "faf-ice-adapter-%s-client-%s.aot";
+  private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
@@ -112,6 +115,44 @@ public class IceService {
   @VisibleForTesting
   Path getIceAdapterJarPath(String version) {
     return dataPrefs.getIceAdapterDirectory().resolve(String.format(ICE_ADAPTER_JAR_FILENAME_FORMAT, version));
+  }
+
+  /**
+   * Returns the path of the AOT cache for the given ICE adapter jar. The cache is bound to both the ICE adapter version
+   * and the client version, as the client provides the JVM and the JavaFX jars on the ICE adapter's classpath.
+   */
+  public Path getAotCachePath(Path iceAdapterJar) {
+    String iceAdapterVersion = getIceAdapterJarVersion(iceAdapterJar).toString();
+    String fileName = String.format(AOT_CACHE_FILENAME_FORMAT, iceAdapterVersion, Version.getCurrentVersion())
+                            .replaceAll("[^A-Za-z0-9._-]", "_");
+    return iceAdapterJar.toAbsolutePath().resolveSibling(fileName);
+  }
+
+  /**
+   * Deletes all AOT caches in the ICE adapter directory except the given one, as caches of other ICE adapter or client
+   * versions can never be used again.
+   */
+  public void deleteStaleAotCaches(Path currentAotCache) {
+    Path iceAdapterDirectory = currentAotCache.toAbsolutePath().getParent();
+    if (!Files.isDirectory(iceAdapterDirectory)) {
+      return;
+    }
+
+    try (Stream<Path> files = Files.list(iceAdapterDirectory)) {
+      files.filter(Files::isRegularFile)
+           .filter(file -> file.getFileName().toString().endsWith(AOT_CACHE_FILE_EXTENSION))
+           .filter(file -> !file.getFileName().equals(currentAotCache.getFileName()))
+           .forEach(file -> {
+             try {
+               Files.delete(file);
+               log.info("Deleted stale ICE adapter AOT cache `{}`", file);
+             } catch (IOException e) {
+               log.warn("Could not delete stale ICE adapter AOT cache `{}`", file, e);
+             }
+           });
+    } catch (IOException e) {
+      log.warn("Could not list ICE adapter directory `{}`", iceAdapterDirectory, e);
+    }
   }
 
   @VisibleForTesting

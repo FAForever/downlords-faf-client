@@ -4,6 +4,7 @@ import com.faforever.client.config.ClientProperties;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.test.ServiceTest;
+import com.faforever.client.update.Version;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,9 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -211,5 +215,33 @@ public class IceServiceTest extends ServiceTest {
     Files.createFile(iceAdapterJar.resolveSibling("ice-adapter12345.tmp"));
 
     assertEquals(Optional.of(iceAdapterJar), instance.findNewestLocalIceAdapterJar());
+  }
+
+  @Test
+  public void testGetAotCachePathIsBoundToIceAdapterAndClientVersion() {
+    Path aotCache = instance.getAotCachePath(instance.getIceAdapterJarPath("3.3.14"));
+
+    assertEquals(instance.getIceAdapterJarPath("3.3.14").toAbsolutePath().getParent(), aotCache.getParent());
+    assertEquals("faf-ice-adapter-3.3.14-client-" + Version.getCurrentVersion() + ".aot",
+                 aotCache.getFileName().toString());
+  }
+
+  @Test
+  public void testGetAotCachePathDiffersBetweenIceAdapterVersions() {
+    assertNotEquals(instance.getAotCachePath(instance.getIceAdapterJarPath("3.3.14")),
+                    instance.getAotCachePath(instance.getIceAdapterJarPath("3.4.0-rc1")));
+  }
+
+  @Test
+  public void testDeleteStaleAotCaches() throws Exception {
+    Path iceAdapterJar = createLocalIceAdapterJar("3.3.14");
+    Path currentAotCache = Files.createFile(instance.getAotCachePath(iceAdapterJar));
+    Path staleAotCache = Files.createFile(iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot"));
+
+    instance.deleteStaleAotCaches(currentAotCache);
+
+    assertTrue(Files.exists(currentAotCache));
+    assertTrue(Files.exists(iceAdapterJar));
+    assertFalse(Files.exists(staleAotCache));
   }
 }
