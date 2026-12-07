@@ -200,6 +200,7 @@ public class ClientProperties {
     private String repoAndOwnerName;
     private String queryLatestVersionUrl;
     private String queryVersionsUrl;
+    private String queryReleaseUrlFormat;
     private int maxSupportedMajorVersion;
     private int minSupportedMajorVersion;
   }

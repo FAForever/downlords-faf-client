@@ -32,6 +32,7 @@ public class GeneratorOptionsTask extends CompletableTask<List<String>> {
 
   private ComparableVersion version;
   private Path generatorExecutableFile;
+  private Path generatorWorkingDirectory;
   private String query;
   private List<String> options;
 
@@ -63,6 +64,9 @@ public class GeneratorOptionsTask extends CompletableTask<List<String>> {
 
       ProcessBuilder processBuilder = new ProcessBuilder();
       processBuilder.command(command);
+      if (generatorWorkingDirectory != null) {
+        processBuilder.directory(generatorWorkingDirectory.toFile());
+      }
 
       log.info("Starting map generator in directory: `{}` with command: `{}`",
           processBuilder.directory(), String.join(" ", processBuilder.command()));
