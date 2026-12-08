@@ -4,6 +4,7 @@ import com.faforever.client.config.ClientProperties;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.test.ServiceTest;
+import com.faforever.client.update.Version;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,9 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -211,5 +215,60 @@ public class IceServiceTest extends ServiceTest {
     Files.createFile(iceAdapterJar.resolveSibling("ice-adapter12345.tmp"));
 
     assertEquals(Optional.of(iceAdapterJar), instance.findNewestLocalIceAdapterJar());
+  }
+
+  @Test
+  public void testGetAotCachePathIsBoundToIceAdapterClientAndJvmVersion() {
+    Path aotCache = instance.getAotCachePath(instance.getIceAdapterJarPath("3.3.14"));
+
+    String jvmVersion = Runtime.version().toString().replaceAll("[^A-Za-z0-9._-]", "_");
+    assertEquals(instance.getIceAdapterJarPath("3.3.14").toAbsolutePath().getParent(), aotCache.getParent());
+    assertEquals("faf-ice-adapter-3.3.14-client-" + Version.getCurrentVersion() + "-jvm-" + jvmVersion + ".aot",
+                 aotCache.getFileName().toString());
+  }
+
+  @Test
+  public void testGetAotCachePathDiffersBetweenIceAdapterVersions() {
+    assertNotEquals(instance.getAotCachePath(instance.getIceAdapterJarPath("3.3.14")),
+                    instance.getAotCachePath(instance.getIceAdapterJarPath("3.4.0-rc1")));
+  }
+
+  @Test
+  public void testDeleteStaleAotCaches() throws Exception {
+    Path iceAdapterJar = createLocalIceAdapterJar("3.3.14");
+    Path currentAotCache = Files.createFile(instance.getAotCachePath(iceAdapterJar));
+    Path currentTraining = Files.createFile(
+        currentAotCache.resolveSibling(currentAotCache.getFileName() + ".1.training"));
+    Path staleAotCache = Files.createFile(iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot"));
+    Path staleTraining = Files.createFile(
+        iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot.2.training"));
+    Path otherFile = Files.createFile(iceAdapterJar.resolveSibling("other.aot"));
+
+    instance.deleteStaleAotCaches(currentAotCache);
+
+    assertTrue(Files.exists(currentAotCache));
+    assertTrue(Files.exists(currentTraining));
+    assertTrue(Files.exists(iceAdapterJar));
+    assertTrue(Files.exists(otherFile));
+    assertFalse(Files.exists(staleAotCache));
+    assertFalse(Files.exists(staleTraining));
+  }
+
+  @Test
+  public void testNewAotTrainingOutputIsUniqueAndRemovesLeftovers() throws Exception {
+    Path iceAdapterJar = createLocalIceAdapterJar("3.3.14");
+    Path aotCache = instance.getAotCachePath(iceAdapterJar);
+    Path leftover = Files.createFile(aotCache.resolveSibling(aotCache.getFileName() + ".old.training"));
+    Path otherCache = Files.createFile(iceAdapterJar.resolveSibling("faf-ice-adapter-3.3.9-client-1.0.0.aot"));
+
+    Path first = instance.newAotTrainingOutput(aotCache);
+    Path second = instance.newAotTrainingOutput(aotCache);
+
+    assertNotEquals(first, second);
+    assertEquals(aotCache.getParent(), first.getParent());
+    assertTrue(first.getFileName().toString().startsWith(aotCache.getFileName() + "."));
+    assertTrue(first.getFileName().toString().endsWith(".training"));
+    assertFalse(Files.exists(leftover));
+    assertTrue(Files.exists(otherCache));
   }
 }
