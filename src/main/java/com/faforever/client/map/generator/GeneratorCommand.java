@@ -7,11 +7,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 @Builder
 public record GeneratorCommand(
     Path javaExecutable,
-    Path generatorExecutableFile,
+    Path generatorExecutableFile, Path outputFolder,
     ComparableVersion version,
     String mapName,
     GeneratorOptions generatorOptions,
@@ -33,13 +34,15 @@ public record GeneratorCommand(
 ) {
 
   public List<String> getCommand() {
-    String javaPath = javaExecutable.toAbsolutePath().toString();
     if (generatorExecutableFile == null) {
       throw new IllegalStateException("Map generator path not set");
     }
-    List<String> command = new ArrayList<>(
-        List.of(javaPath, "-jar", generatorExecutableFile.toAbsolutePath().toString()));
+    List<String> command = new ArrayList<>(getLaunchCommand());
     if (version.compareTo(new ComparableVersion("1")) >= 0) {
+      if (outputFolder != null && !specifiesOutputFolder(commandLineArgs)) {
+        command.addAll(Arrays.asList("--folder-path", outputFolder.toAbsolutePath().toString()));
+      }
+
       if (commandLineArgs != null) {
         command.addAll(Arrays.asList(commandLineArgs.split(" ")));
         return command;
@@ -110,8 +113,31 @@ public record GeneratorCommand(
 
       return command;
     } else {
-      return Arrays.asList(javaPath, "-jar", generatorExecutableFile.toAbsolutePath().toString(), ".",
-                           String.valueOf(seed), version.toString(), mapName);
+      command.addAll(Arrays.asList(".", String.valueOf(seed), version.toString(), mapName));
+      return command;
     }
+  }
+
+  /**
+   * The standalone generator builds are launched directly, the jar requires a java executable.
+   */
+  private List<String> getLaunchCommand() {
+    String generatorPath = generatorExecutableFile.toAbsolutePath().toString();
+    if (!isJar()) {
+      return List.of(generatorPath);
+    }
+    if (javaExecutable == null) {
+      throw new IllegalStateException("Java executable not set");
+    }
+    return List.of(javaExecutable.toAbsolutePath().toString(), "-jar", generatorPath);
+  }
+
+  private static boolean specifiesOutputFolder(String commandLineArgs) {
+    return commandLineArgs != null && (commandLineArgs.contains("--folder-path") || commandLineArgs.contains(
+        "--out-path"));
+  }
+
+  private boolean isJar() {
+    return generatorExecutableFile.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar");
   }
 }

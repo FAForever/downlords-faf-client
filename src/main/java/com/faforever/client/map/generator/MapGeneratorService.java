@@ -2,6 +2,7 @@ package com.faforever.client.map.generator;
 
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.task.TaskService;
@@ -44,6 +45,7 @@ public class MapGeneratorService implements DisposableBean {
    */
   public static final String GENERATED_MAP_NAME = "neroxis_map_generator_%s_%s";
   public static final String GENERATOR_EXECUTABLE_FILENAME = "MapGenerator_%s.jar";
+  public static final String NATIVE_GENERATOR_DIRECTORY_NAME = "neroxis-generator_%s";
   @VisibleForTesting
   public static final String GENERATOR_EXECUTABLE_SUB_DIRECTORY = "map_generator";
   public static final int GENERATION_TIMEOUT_SECONDS = 60 * 3;
@@ -58,6 +60,7 @@ public class MapGeneratorService implements DisposableBean {
   private final ObjectFactory<GenerateMapTask> generateMapTaskFactory;
   private final ObjectFactory<DownloadMapGeneratorTask> downloadMapGeneratorTaskFactory;
   private final ObjectFactory<GeneratorOptionsTask> generatorOptionsTaskFactory;
+  private final OperatingSystem operatingSystem;
 
   private ComparableVersion defaultGeneratorVersion;
 
@@ -116,29 +119,32 @@ public class MapGeneratorService implements DisposableBean {
     ComparableVersion version = new ComparableVersion(matcher.group(1));
     String seed = matcher.group(2);
 
-    Path generatorExecutablePath = getGeneratorExecutablePath(version);
-
     Mono<Void> downloadGeneratorFuture = downloadGeneratorIfNecessary(version);
 
     GenerateMapTask generateMapTask = generateMapTaskFactory.getObject();
     generateMapTask.setVersion(version);
     generateMapTask.setMapName(mapName);
-    generateMapTask.setGeneratorExecutableFile(generatorExecutablePath);
 
-    return downloadGeneratorFuture.then(Mono.defer(() -> taskService.submitTask(generateMapTask).getMono()));
+    return downloadGeneratorFuture.then(Mono.defer(() -> {
+      generateMapTask.setGeneratorExecutableFile(getGeneratorExecutablePath(version));
+      generateMapTask.setGeneratorWorkingDirectory(getGeneratorWorkingDirectory(version).orElse(null));
+      return taskService.submitTask(generateMapTask).getMono();
+    }));
   }
 
   public Mono<List<String>> generateMap(GeneratorOptions generatorOptions) {
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-
-    Mono<Void> downloadGeneratorFuture = downloadGeneratorIfNecessary(defaultGeneratorVersion);
+    ComparableVersion version = defaultGeneratorVersion;
+    Mono<Void> downloadGeneratorFuture = downloadGeneratorIfNecessary(version);
 
     GenerateMapTask generateMapTask = generateMapTaskFactory.getObject();
-    generateMapTask.setVersion(defaultGeneratorVersion);
-    generateMapTask.setGeneratorExecutableFile(generatorExecutablePath);
+    generateMapTask.setVersion(version);
     generateMapTask.setGeneratorOptions(generatorOptions);
 
-    return downloadGeneratorFuture.then(Mono.defer(() -> taskService.submitTask(generateMapTask).getMono()));
+    return downloadGeneratorFuture.then(Mono.defer(() -> {
+      generateMapTask.setGeneratorExecutableFile(getGeneratorExecutablePath(version));
+      generateMapTask.setGeneratorWorkingDirectory(getGeneratorWorkingDirectory(version).orElse(null));
+      return taskService.submitTask(generateMapTask).getMono();
+    }));
   }
 
   public Mono<Void> downloadGeneratorIfNecessary(ComparableVersion version) {
@@ -176,70 +182,83 @@ public class MapGeneratorService implements DisposableBean {
                                      .flatMap(this::downloadGeneratorIfNecessary);
   }
 
-  public Mono<List<String>> getGeneratorSymmetries() {
+  private Mono<List<String>> queryGeneratorOptions(String query) {
     Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
     GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
     generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--symmetries");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
+    generatorOptionsTask.setQuery(query);
+    generatorOptionsTask.setGeneratorExecutableFile(getGeneratorExecutablePath(defaultGeneratorVersion));
+    generatorOptionsTask.setGeneratorWorkingDirectory(
+        getGeneratorWorkingDirectory(defaultGeneratorVersion).orElse(null));
     return taskService.submitTask(generatorOptionsTask).getMono();
+  }
+
+  public Mono<List<String>> getGeneratorSymmetries() {
+    return queryGeneratorOptions("--symmetries");
   }
 
   public Mono<List<String>> getGeneratorStyles() {
-    Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
-    GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--styles");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
-    return taskService.submitTask(generatorOptionsTask).getMono();
+    return queryGeneratorOptions("--styles");
   }
 
   public Mono<List<String>> getGeneratorTerrainStyles() {
-    Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
-    GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--terrain-styles");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
-    return taskService.submitTask(generatorOptionsTask).getMono();
+    return queryGeneratorOptions("--terrain-styles");
   }
 
   public Mono<List<String>> getGeneratorTextureStyles() {
-    Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
-    GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--texture-styles");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
-    return taskService.submitTask(generatorOptionsTask).getMono();
+    return queryGeneratorOptions("--texture-styles");
   }
 
   public Mono<List<String>> getGeneratorResourceStyles() {
-    Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
-    GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--resource-styles");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
-    return taskService.submitTask(generatorOptionsTask).getMono();
+    return queryGeneratorOptions("--resource-styles");
   }
 
   public Mono<List<String>> getGeneratorPropStyles() {
-    Assert.checkNullIllegalState(defaultGeneratorVersion, "Generator version not set");
-    GeneratorOptionsTask generatorOptionsTask = generatorOptionsTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    generatorOptionsTask.setVersion(defaultGeneratorVersion);
-    generatorOptionsTask.setQuery("--prop-styles");
-    generatorOptionsTask.setGeneratorExecutableFile(generatorExecutablePath);
-    return taskService.submitTask(generatorOptionsTask).getMono();
+    return queryGeneratorOptions("--prop-styles");
+  }
+
+  /**
+   * Returns the path of the generator to execute for the given version. This is the launcher of the standalone build if
+   * it has been installed for this platform, otherwise the jar.
+   */
+  @NotNull
+  public Path getGeneratorExecutablePath(ComparableVersion version) {
+    return getNativeGeneratorLauncherPath(version).filter(Files::exists).orElseGet(() -> getGeneratorJarPath(version));
   }
 
   @NotNull
-  public Path getGeneratorExecutablePath(ComparableVersion defaultGeneratorVersion) {
-    return dataPrefs.getMapGeneratorDirectory()
-        .resolve(String.format(GENERATOR_EXECUTABLE_FILENAME, defaultGeneratorVersion));
+  public Path getGeneratorJarPath(ComparableVersion version) {
+    return dataPrefs.getMapGeneratorDirectory().resolve(String.format(GENERATOR_EXECUTABLE_FILENAME, version));
+  }
+
+  /**
+   * Directory into which the standalone build of the given version is extracted.
+   */
+  @NotNull
+  public Path getNativeGeneratorDirectory(ComparableVersion version) {
+    return dataPrefs.getMapGeneratorDirectory().resolve(String.format(NATIVE_GENERATOR_DIRECTORY_NAME, version));
+  }
+
+  private Optional<Path> getNativeGeneratorLauncherPath(ComparableVersion version) {
+    return getNativeGeneratorPlatform().map(
+        platform -> getNativeGeneratorDirectory(version).resolve(platform.getLauncherPath()));
+  }
+
+  /**
+   * Returns the application directory of the standalone build if it is installed for the given version. The standalone
+   * generator has to be run from this directory, as its launcher configuration references the bundled runtime relative
+   * to it. The jar has no specific working directory.
+   */
+  public Optional<Path> getGeneratorWorkingDirectory(ComparableVersion version) {
+    Path nativeGeneratorDirectory = getNativeGeneratorDirectory(version);
+    return getNativeGeneratorPlatform().filter(
+                                           platform -> Files.exists(nativeGeneratorDirectory.resolve(platform.getLauncherPath())))
+                                       .map(platform -> nativeGeneratorDirectory.resolve(
+                                           platform.getApplicationDirectory()));
+  }
+
+  Optional<NativeGeneratorPlatform> getNativeGeneratorPlatform() {
+    return NativeGeneratorPlatform.of(operatingSystem, System.getProperty("os.arch"));
   }
 
   public boolean isGeneratedMap(String mapName) {
@@ -269,16 +288,18 @@ public class MapGeneratorService implements DisposableBean {
 
     log.debug("Starting multiple map generation with results: {} maps with seed {}", mapCount, seed);
 
+    ComparableVersion version = defaultGeneratorVersion;
     GenerateMapTask task = generateMapTaskFactory.getObject();
-    Path generatorExecutablePath = getGeneratorExecutablePath(defaultGeneratorVersion);
-    task.setVersion(defaultGeneratorVersion);
-    task.setGeneratorExecutableFile(generatorExecutablePath);
+    task.setVersion(version);
     task.setGeneratorOptions(baseOptions);
     task.setMapCount(mapCount);
     task.setSeed(seed);
 
-    return downloadGeneratorIfNecessary(defaultGeneratorVersion).then(
-        Mono.defer(() -> taskService.submitTask(task).getMono())).map(mapNames -> mapNames.stream().map(mapName -> {
+    return downloadGeneratorIfNecessary(version).then(Mono.defer(() -> {
+      task.setGeneratorExecutableFile(getGeneratorExecutablePath(version));
+      task.setGeneratorWorkingDirectory(getGeneratorWorkingDirectory(version).orElse(null));
+      return taskService.submitTask(task).getMono();
+    })).map(mapNames -> mapNames.stream().map(mapName -> {
       Path mapDirectory = forgedAlliancePrefs.getMapsDirectory().resolve(mapName);
       return new MapGenerationResult(mapName, baseOptions, mapDirectory, Optional.empty());
     }).collect(java.util.stream.Collectors.toList()));
