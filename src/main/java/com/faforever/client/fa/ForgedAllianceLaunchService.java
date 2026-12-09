@@ -36,6 +36,9 @@ import static com.faforever.client.preferences.PreferencesService.FORGED_ALLIANC
 @Slf4j
 public class ForgedAllianceLaunchService {
 
+  /** The rebuilt engine's 32-bit exe, as its setup installs it in the bin folder. */
+  static final String REBUILT_ENGINE_EXE = "main.exe";
+
   public static final String DEBUGGER_EXE = "FAFDebugger.exe";
 
   private final PlayerService playerService;
@@ -109,8 +112,18 @@ public class ForgedAllianceLaunchService {
     return launch(launchCommand);
   }
 
+  /**
+   * The exe games start: the rebuilt engine's 32-bit build when its setup installed it in the bin folder, beside
+   * ForgedAlliance.exe (which it leaves alone), else ForgedAlliance.exe. The rebuilt engine then plays on its own network
+   * and only as an official release ({@link RebuiltEngineRelease}).
+   */
   public Path getExecutablePath() {
-    return dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE);
+    Path bin = dataPrefs.getBinDirectory();
+    Path rebuiltEngine = bin.resolve(REBUILT_ENGINE_EXE);
+    if (Files.isRegularFile(rebuiltEngine) && RebuiltEngineExecutable.isRebuiltEngine(rebuiltEngine)) {
+      return rebuiltEngine;
+    }
+    return bin.resolve(FORGED_ALLIANCE_EXE);
   }
 
   public Path getReplayExecutablePath() {

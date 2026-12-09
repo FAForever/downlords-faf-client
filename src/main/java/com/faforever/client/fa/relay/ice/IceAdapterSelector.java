@@ -2,7 +2,7 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.fa.ForgedAllianceLaunchService;
 import com.faforever.client.fa.RebuiltEngineExecutable;
-import com.faforever.client.preferences.ForgedAlliancePrefs;
+import com.faforever.client.fa.RebuiltEngineRelease;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.commons.api.dto.CoturnServer;
 import com.faforever.commons.lobby.ConnectToPeerGpgCommand;
@@ -19,15 +19,18 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * Picks the network for each game: the game's own links when its exe is the rebuilt engine and the player kept the
- * setting on, the Java adapter otherwise. The game's own links connect to players on the Java adapter too, so this
- * needs nothing from the other players. Passes the lobby server's commands for the game to the chosen adapter.
+ * Picks the network for each game: the game's own links when its exe is the rebuilt engine, the Java adapter otherwise.
+ * The rebuilt engine plays a game the client starts only on its own links and only as an official release, so its exe
+ * is checked first ({@link RebuiltEngineRelease}); one that isn't a release is reported and the game isn't started. The
+ * game's own links connect to players on the Java adapter too, so this needs nothing from the other players. Passes
+ * the lobby server's commands for the game to the chosen adapter.
  */
 @Component
 @Primary
@@ -39,7 +42,7 @@ public class IceAdapterSelector implements IceAdapter, InitializingBean {
   private final IceAdapterImpl javaAdapter;
   private final NativeIceAdapter nativeAdapter;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
-  private final ForgedAlliancePrefs forgedAlliancePrefs;
+  private final RebuiltEngineRelease rebuiltEngineRelease;
   private final FafServerAccessor fafServerAccessor;
 
   /** The current game's adapter, from {@link #prepare} until {@link #stop}. */
@@ -104,8 +107,11 @@ public class IceAdapterSelector implements IceAdapter, InitializingBean {
       throw new IllegalStateException("A network was already prepared for a game, not preparing game "
                                       + gameLaunchResponse.getUid());
     }
-    boolean useNative = forgedAlliancePrefs.isUseNativeNetwork()
-        && RebuiltEngineExecutable.isRebuiltEngine(forgedAllianceLaunchService.getExecutablePath());
+    Path executable = forgedAllianceLaunchService.getExecutablePath();
+    boolean useNative = RebuiltEngineExecutable.isRebuiltEngine(executable);
+    if (useNative) {
+      rebuiltEngineRelease.check(executable);
+    }
     IceAdapter adapter = useNative ? nativeAdapter : javaAdapter;
     log.info("Network for game {}: {}", gameLaunchResponse.getUid(), useNative ? "native" : "Java adapter");
     adapter.prepare(gameLaunchResponse);

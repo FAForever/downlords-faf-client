@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class RebuiltEngineExecutableTest {
 
   private static final String PRODUCT_NAME = RebuiltEngineExecutable.PRODUCT_NAME;
+  private static final String OLD_NAME = "faf-re";
 
   @TempDir
   public Path tempDirectory;
@@ -58,7 +59,8 @@ public class RebuiltEngineExecutableTest {
 
   @Test
   public void testProductNameValueLengthWithoutTerminator() throws Exception {
-    Path executable = TestExecutables.writeProductNameValueLength(tempDirectory.resolve("ForgedAlliance.exe"), PRODUCT_NAME, 6);
+    // The layouts below are worked out for a name of even length: the name builds made before the project's rename.
+    Path executable = TestExecutables.writeProductNameValueLength(tempDirectory.resolve("ForgedAlliance.exe"), OLD_NAME, 6);
 
     assertTrue(RebuiltEngineExecutable.isRebuiltEngine(executable));
   }
@@ -75,9 +77,9 @@ public class RebuiltEngineExecutableTest {
   public void testVersionInfoEndingInsideTheProductName() throws Exception {
     // The product name is followed by its terminating zero and two bytes of padding; 6 bytes less also drops its
     // last character.
-    Path executable = TestExecutables.writeVersionInfoCut(tempDirectory.resolve("ForgedAlliance.exe"), PRODUCT_NAME, 6);
+    Path executable = TestExecutables.writeVersionInfoCut(tempDirectory.resolve("ForgedAlliance.exe"), OLD_NAME, 6);
 
-    assertEquals(Optional.of(PRODUCT_NAME.substring(0, PRODUCT_NAME.length() - 1)), RebuiltEngineExecutable.readProductName(executable));
+    assertEquals(Optional.of(OLD_NAME.substring(0, OLD_NAME.length() - 1)), RebuiltEngineExecutable.readProductName(executable));
     assertFalse(RebuiltEngineExecutable.isRebuiltEngine(executable));
   }
 
@@ -124,5 +126,10 @@ public class RebuiltEngineExecutableTest {
 
   private Path exe(boolean pe32Plus, String productName) throws Exception {
     return TestExecutables.write(tempDirectory.resolve("ForgedAlliance.exe"), pe32Plus, productName);
+  }
+
+  @Test
+  public void testBuildsBeforeTheRenameAreTheRebuiltEngineToo() throws Exception {
+    assertTrue(RebuiltEngineExecutable.isRebuiltEngine(TestExecutables.write(tempDirectory.resolve("ForgedAlliance.exe"), false, OLD_NAME)));
   }
 }

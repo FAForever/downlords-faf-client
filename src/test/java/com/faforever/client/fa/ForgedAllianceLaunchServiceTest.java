@@ -10,13 +10,16 @@ import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.test.ServiceTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -73,5 +76,20 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
     verify(playerService).getCurrentPlayer();
     verify(loggingService).getNewReplayLogFile(0);
     verify(instance).getReplayExecutablePath();
+  }
+
+  @Test
+  public void testTheRebuiltEngineBesideForgedAllianceExeIsTheGamesExe(@TempDir Path data) throws Exception {
+    dataPrefs.setBaseDataDirectory(data);
+    Path bin = Files.createDirectories(data.resolve("bin"));
+    TestExecutables.write(bin.resolve("ForgedAlliance.exe"), false, "Supreme Commander Forged Alliance");
+    assertEquals(bin.resolve("ForgedAlliance.exe"), instance.getExecutablePath());
+
+    // Another program's main.exe isn't taken.
+    TestExecutables.write(bin.resolve("main.exe"), false, "Something else");
+    assertEquals(bin.resolve("ForgedAlliance.exe"), instance.getExecutablePath());
+
+    TestExecutables.write(bin.resolve("main.exe"), false, RebuiltEngineExecutable.PRODUCT_NAME);
+    assertEquals(bin.resolve("main.exe"), instance.getExecutablePath());
   }
 }

@@ -366,6 +366,10 @@ public class GameRunner implements InitializingBean {
             case CancellationException e -> log.info("Joining Game with id '{}' cancelled", game.getId());
             case GameAlreadyStartingException e ->
                 log.info("Game with id '{}' not joined: {}", game.getId(), e.getMessage());
+            case NotifiableException notifiableException -> {
+              log.warn("Game with id '{}' could not be joined", game.getId(), notifiableException);
+              notificationService.addErrorNotification(notifiableException);
+            }
             case null, default -> {
               log.error("Game could not be joined", throwable);
               notificationService.addImmediateErrorNotification(throwable, "games.couldNotJoin");
@@ -426,6 +430,9 @@ public class GameRunner implements InitializingBean {
           }
         } else if (throwable instanceof GameAlreadyStartingException) {
           log.info("Matchmade game not started: {}", throwable.getMessage());
+        } else if (throwable instanceof NotifiableException notifiableException) {
+          log.warn("Matchmade game could not be started", notifiableException);
+          notificationService.addErrorNotification(notifiableException);
         } else {
           log.warn("Matchmade game could not be started", throwable);
         }

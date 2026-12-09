@@ -14,16 +14,19 @@ import java.util.Optional;
 
 /**
  * Tells the rebuilt engine from the original ForgedAlliance.exe. Both are named ForgedAlliance.exe and both can be
- * 32-bit, so this reads the product name from the exe's version resource: {@link #PRODUCT_NAME} in the rebuilt engine,
- * "Supreme Commander Forged Alliance" in the original. The file is parsed here rather than through Windows, as the
- * client also runs on Linux.
+ * 32-bit, so this reads the product name from the exe's version resource: one of {@link #PRODUCT_NAMES} in the rebuilt
+ * engine, "Supreme Commander Forged Alliance" in the original. The file is parsed here rather than through Windows, as
+ * the client also runs on Linux.
  */
 @Slf4j
 @UtilityClass
 public class RebuiltEngineExecutable {
 
   /** The product name the rebuilt engine writes into its version resource. */
-  public final String PRODUCT_NAME = "faf-re";
+  public final String PRODUCT_NAME = "scfa-re";
+
+  /** Every product name it has had: builds before the project's rename say "faf-re". */
+  public final List<String> PRODUCT_NAMES = List.of(PRODUCT_NAME, "faf-re");
 
   /**
    * The rebuilt engine says it takes back a player whose game crashed. A game offers that player a return only when every
@@ -33,7 +36,7 @@ public class RebuiltEngineExecutable {
   private final int RT_VERSION = 16;
 
   public boolean isRebuiltEngine(Path executable) {
-    return readProductName(executable).map(PRODUCT_NAME::equals).orElse(false);
+    return readProductName(executable).map(PRODUCT_NAMES::contains).orElse(false);
   }
 
   public Optional<String> readProductName(Path executable) {

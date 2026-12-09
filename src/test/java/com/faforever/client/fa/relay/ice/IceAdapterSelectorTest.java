@@ -2,8 +2,8 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.fa.ForgedAllianceLaunchService;
 import com.faforever.client.fa.RebuiltEngineExecutable;
+import com.faforever.client.fa.RebuiltEngineRelease;
 import com.faforever.client.fa.TestExecutables;
-import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.commons.api.dto.CoturnServer;
@@ -19,7 +19,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
-import org.mockito.Spy;
 import reactor.core.publisher.Sinks;
 
 import java.nio.file.Path;
@@ -27,7 +26,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -55,8 +53,8 @@ public class IceAdapterSelectorTest extends ServiceTest {
   private ForgedAllianceLaunchService forgedAllianceLaunchService;
   @Mock
   private FafServerAccessor fafServerAccessor;
-  @Spy
-  private ForgedAlliancePrefs forgedAlliancePrefs;
+  @Mock
+  private RebuiltEngineRelease rebuiltEngineRelease;
 
   // No auto-cancel: after a command the adapter can't handle, the selector subscribes again, as the lobby events allow.
   private final Sinks.Many<JoinGameGpgCommand> joinGame = Sinks.many().multicast().onBackpressureBuffer(256, false);
@@ -74,7 +72,7 @@ public class IceAdapterSelectorTest extends ServiceTest {
     lenient().when(fafServerAccessor.getEvents(ConnectToPeerGpgCommand.class)).thenReturn(connectToPeer.asFlux());
     lenient().when(fafServerAccessor.getEvents(DisconnectFromPeerGpgCommand.class)).thenReturn(disconnectFromPeer.asFlux());
     lenient().when(fafServerAccessor.getEvents(IceMsgGpgCommand.class)).thenReturn(iceMsg.asFlux());
-    instance = new IceAdapterSelector(javaAdapter, nativeAdapter, forgedAllianceLaunchService, forgedAlliancePrefs,
+    instance = new IceAdapterSelector(javaAdapter, nativeAdapter, forgedAllianceLaunchService, rebuiltEngineRelease,
                                       fafServerAccessor);
     instance.afterPropertiesSet();
     lenient().when(nativeAdapter.gameArguments()).thenReturn(List.of("/nativenet"));
@@ -87,15 +85,15 @@ public class IceAdapterSelectorTest extends ServiceTest {
     return response;
   }
 
-  private void useExe(String productName) throws Exception {
+  private Path useExe(String productName) throws Exception {
     Path exe = TestExecutables.write(tempDirectory.resolve("ForgedAlliance.exe"), true, productName);
-    // With the setting off the selector never reads the exe.
     lenient().when(forgedAllianceLaunchService.getExecutablePath()).thenReturn(exe);
+    return exe;
   }
 
   @Test
   public void testNativeWithTheRebuiltEngineExeOnAnyMod() throws Exception {
-    useExe(PRODUCT_NAME);
+    Path exe = useExe(PRODUCT_NAME);
 
     for (String featuredMod : List.of("faf", "fafdevelop", "fafbeta", "ladder1v1")) {
       GameLaunchResponse launch = launchOf(featuredMod);
@@ -108,27 +106,29 @@ public class IceAdapterSelectorTest extends ServiceTest {
 
     verify(javaAdapter, never()).prepare(any());
     verify(javaAdapter, never()).start(anyInt(), anyBoolean());
+    // Each game checks that the exe is an official release first.
+    verify(rebuiltEngineRelease, times(4)).check(exe);
   }
 
   @Test
-  public void testTheSettingIsOnByDefault() {
-    assertTrue(new ForgedAlliancePrefs().isUseNativeNetwork());
+  public void testTheRebuiltEngineBeforePreRenameBuildsIsNativeToo() throws Exception {
+    useExe("faf-re");
+
+    instance.prepare(launchOf("faf"));
+
+    assertEquals(List.of("/nativenet"), instance.gameArguments());
   }
 
   @Test
-  public void testJavaAdapterWithTheRebuiltEngineWhenTheSettingIsOff() throws Exception {
-    useExe(PRODUCT_NAME);
-    forgedAlliancePrefs.setUseNativeNetwork(false);
-    GameLaunchResponse launch = launchOf("faf");
+  public void testARebuiltEngineThatIsNotAReleaseIsNotStarted() throws Exception {
+    Path exe = useExe(PRODUCT_NAME);
+    when(rebuiltEngineRelease.check(exe)).thenThrow(new RebuiltEngineRelease.NotOfficialException(exe, "no release"));
 
-    instance.prepare(launch);
-    instance.start(1, false);
+    assertThrows(RebuiltEngineRelease.NotOfficialException.class, () -> instance.prepare(launchOf("faf")));
 
-    verify(javaAdapter).prepare(launch);
-    verify(javaAdapter).start(1, false);
-    verify(nativeAdapter, never()).start(anyInt(), anyBoolean());
-    // The Java adapter gives its own arguments, the rebuilt engine's included.
-    assertEquals(List.of("/java"), instance.gameArguments());
+    // Neither network: the rebuilt engine plays a game the client starts only on its own links.
+    verifyNoInteractions(javaAdapter, nativeAdapter);
+    assertThrows(IllegalStateException.class, () -> instance.gameArguments());
   }
 
   @Test
@@ -141,6 +141,7 @@ public class IceAdapterSelectorTest extends ServiceTest {
     verify(javaAdapter).start(1, false);
     verify(nativeAdapter, never()).start(anyInt(), anyBoolean());
     assertEquals(List.of("/java"), instance.gameArguments());
+    verifyNoInteractions(rebuiltEngineRelease);
   }
 
   @Test
@@ -192,7 +193,7 @@ public class IceAdapterSelectorTest extends ServiceTest {
   public void testASecondPrepareIsRefusedAndKeepsTheFirstGamesAdapter() throws Exception {
     useExe(PRODUCT_NAME);
     instance.prepare(launchOf("faf"));
-    forgedAlliancePrefs.setUseNativeNetwork(false);
+    useExe("Supreme Commander Forged Alliance");
 
     assertThrows(IllegalStateException.class, () -> instance.prepare(launchOf("faf")));
 
@@ -205,7 +206,7 @@ public class IceAdapterSelectorTest extends ServiceTest {
     useExe(PRODUCT_NAME);
     instance.prepare(launchOf("faf"));
     instance.stop();
-    forgedAlliancePrefs.setUseNativeNetwork(false);
+    useExe("Supreme Commander Forged Alliance");
 
     instance.prepare(launchOf("faf"));
     instance.start(2, false);
@@ -268,8 +269,7 @@ public class IceAdapterSelectorTest extends ServiceTest {
   @Test
   public void testAServerCommandWithoutAGameIsDroppedAndLaterOnesArrive() throws Exception {
     connectToPeer.tryEmitNext(connectToPeerCommand("early", 8, true));
-    useExe(PRODUCT_NAME);
-    forgedAlliancePrefs.setUseNativeNetwork(false);
+    useExe("Supreme Commander Forged Alliance");
     instance.prepare(launchOf("faf"));
 
     connectToPeer.tryEmitNext(connectToPeerCommand("other", 9, false));
