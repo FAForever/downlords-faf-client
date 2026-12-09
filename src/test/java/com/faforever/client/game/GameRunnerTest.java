@@ -52,10 +52,12 @@ import org.instancio.Instancio;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import java.nio.file.Path;
+import static org.mockito.Mockito.timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
-import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -84,7 +86,6 @@ import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -110,6 +111,8 @@ public class GameRunnerTest extends ServiceTest {
   private ForgedAllianceLaunchService forgedAllianceLaunchService;
   @Mock
   private RebuiltEngineRelease rebuiltEngineRelease;
+  @Mock
+  private com.faforever.client.api.TokenRetriever tokenRetriever;
   @Mock
   private PlayerService playerService;
   @Mock
@@ -203,7 +206,7 @@ public class GameRunnerTest extends ServiceTest {
     if (mapName != null) {
       lenient().when(mapService.downloadIfNecessary(any())).thenReturn(Mono.empty());
     }
-    lenient().when(forgedAllianceLaunchService.launchOnlineGame(any(), anyInt(), anyInt(), any())).thenReturn(process);
+    lenient().when(forgedAllianceLaunchService.launchOnlineGame(any(), anyInt(), anyInt())).thenReturn(process);
     lenient().when(replayServer.start(anyInt())).thenReturn(completedFuture(LOCAL_REPLAY_PORT));
     lenient().when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(completedFuture(GPG_PORT));
     lenient().when(coturnService.getIceSession(anyInt()))
@@ -221,22 +224,6 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
-  public void testTheNetworkIsPreparedFirstAndItsArgumentsReachTheGame() throws Exception {
-    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
-    mockStartGameProcess(gameLaunchResponse);
-    when(process.onExit()).thenReturn(new CompletableFuture<>());
-    when(iceAdapter.gameArguments()).thenReturn(List.of("/nativenet"));
-
-    instance.startOnlineGame(gameLaunchResponse);
-
-    InOrder inOrder = inOrder(iceAdapter);
-    inOrder.verify(iceAdapter).prepare(gameLaunchResponse);
-    inOrder.verify(iceAdapter).start(anyInt(), anyBoolean());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT),
-                                                         eq(List.of("/nativenet")));
-  }
-
-  @Test
   public void twoRequestsGivenTheSameLaunchResponseStartTheGameOnce() throws Exception {
     GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
     mockStartGameProcess(gameLaunchResponse);
@@ -249,10 +236,9 @@ public class GameRunnerTest extends ServiceTest {
     java.util.concurrent.ExecutionException refused =
         assertThrows(java.util.concurrent.ExecutionException.class, () -> second.get(5, java.util.concurrent.TimeUnit.SECONDS));
     org.junit.jupiter.api.Assertions.assertInstanceOf(GameRunner.GameAlreadyStartingException.class, refused.getCause());
-    verify(iceAdapter).prepare(gameLaunchResponse);
     verify(iceAdapter).start(anyInt(), anyBoolean());
     verify(replayServer).start(anyInt());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     assertFalse(first.isDone());
 
     // Once that game is over, a game can start again.
@@ -276,7 +262,6 @@ public class GameRunnerTest extends ServiceTest {
     verify(iceAdapter).stop();
 
     instance.startOnlineGame(next);
-    verify(iceAdapter).prepare(next);
     verify(iceAdapter).start(anyInt(), anyBoolean());
   }
 
@@ -290,10 +275,8 @@ public class GameRunnerTest extends ServiceTest {
     CompletableFuture<Void> refused = instance.startOnlineGame(late);
 
     assertTrue(refused.isCompletedExceptionally());
-    verify(iceAdapter).prepare(running);
-    verify(iceAdapter, never()).prepare(late);
     verify(iceAdapter).start(anyInt(), anyBoolean());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     assertTrue(instance.isRunning());
   }
 
@@ -316,7 +299,7 @@ public class GameRunnerTest extends ServiceTest {
 
     verify(fafServerAccessor, times(2)).requestHostGame(newGameInfo);
     verify(iceAdapter).start(anyInt(), anyBoolean());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(notificationService, never()).addImmediateErrorNotification(any(), anyString());
   }
 
@@ -332,7 +315,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
     GameParameters gameParameters = captor.getValue();
     Integer uid = gameParameters.uid();
 
@@ -377,7 +360,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
     GameParameters gameParameters = captor.getValue();
 
     verify(leaderboardService).getActiveLeagueEntryForPlayer(any(), eq(gameParameters.leaderboard()));
@@ -402,7 +385,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
     GameParameters gameParameters = captor.getValue();
 
     verify(leaderboardService).getActiveLeagueEntryForPlayer(any(), eq(gameParameters.leaderboard()));
@@ -553,8 +536,59 @@ public class GameRunnerTest extends ServiceTest {
 
     instance.join(game);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestJoinGame(anyInt(), any());
+  }
+
+  @Test
+  public void theRebuiltEngineIsHandedTheJoinAndTheClientSignsOutInsteadOfJoining(@TempDir Path bin) throws Exception {
+    GameInfo game = GameInfoBuilder.create().defaultValues().get();
+    mockJoinGame(game);
+    Path exe = com.faforever.client.fa.TestExecutables.writeRebuiltEngine(bin.resolve("main.exe"), "2026.12.004",
+                                                                          com.faforever.client.fa.RebuiltEngineExecutable.OUTSIDE_LAUNCH);
+    when(forgedAllianceLaunchService.getExecutablePath()).thenReturn(exe);
+    when(forgedAllianceLaunchService.launchHandedOverGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+
+    instance.join(game);
+
+    ArgumentCaptor<List<String>> arguments = ArgumentCaptor.forClass(List.class);
+    verify(forgedAllianceLaunchService, timeout(5000)).launchHandedOverGame(arguments.capture());
+    assertEquals("/scfahandoff", arguments.getValue().getFirst());
+    verify(fafServerAccessor).disconnect();
+    verify(fafServerAccessor, never()).requestJoinGame(anyInt(), any());
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt());
+  }
+
+  @Test
+  public void theRebuiltEngineIsHandedTheHostAndTheServerIsNotAsked(@TempDir Path bin) throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    Path exe = com.faforever.client.fa.TestExecutables.writeRebuiltEngine(bin.resolve("main.exe"), "2026.12.004",
+                                                                          com.faforever.client.fa.RebuiltEngineExecutable.OUTSIDE_LAUNCH);
+    when(forgedAllianceLaunchService.getExecutablePath()).thenReturn(exe);
+    when(forgedAllianceLaunchService.launchHandedOverGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+
+    instance.host(newGameInfo);
+
+    verify(forgedAllianceLaunchService, timeout(5000)).launchHandedOverGame(any());
+    verify(fafServerAccessor).disconnect();
+    verify(fafServerAccessor, never()).requestHostGame(any());
+  }
+
+  @Test
+  public void theRebuiltEngineDoesntSearchWithAParty(@TempDir Path bin) throws Exception {
+    Path exe = com.faforever.client.fa.TestExecutables.writeRebuiltEngine(bin.resolve("main.exe"), "2026.12.004",
+                                                                          com.faforever.client.fa.RebuiltEngineExecutable.OUTSIDE_LAUNCH);
+    when(forgedAllianceLaunchService.getExecutablePath()).thenReturn(exe);
+    when(preferencesService.hasValidGamePath()).thenReturn(true);
+
+    instance.startSearchMatchmaker(List.of("tmm2v2"), 2);
+
+    verify(notificationService).addImmediateWarnNotification("teammatchmaking.rebuiltEngine.party");
+    verify(fafServerAccessor, never()).disconnect();
+    verify(forgedAllianceLaunchService, never()).launchHandedOverGame(any());
   }
 
   @Test
@@ -568,7 +602,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.join(game);
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestJoinGame(eq(game.getId()), any());
   }
 
@@ -589,7 +623,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestJoinGame(anyInt(), any());
   }
 
@@ -666,7 +700,7 @@ public class GameRunnerTest extends ServiceTest {
     PasswordEnteredListener listener = captor.getValue();
     listener.onPasswordEntered(game, "test", false);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestJoinGame(game.getId(), "test");
   }
 
@@ -695,7 +729,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.host(newGameInfo);
 
     verify(fafServerAccessor).requestHostGame(newGameInfo);
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
   }
 
   @Test
@@ -708,7 +742,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.host(newGameInfo);
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestHostGame(newGameInfo);
   }
 
@@ -728,7 +762,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).requestHostGame(newGameInfo);
   }
 
@@ -760,7 +794,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startSearchMatchmaker();
 
     verify(fafServerAccessor).startSearchMatchmaker();
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
   }
 
   @Test
@@ -772,7 +806,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startSearchMatchmaker();
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).startSearchMatchmaker();
   }
 
@@ -791,7 +825,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
     verify(fafServerAccessor).startSearchMatchmaker();
   }
 

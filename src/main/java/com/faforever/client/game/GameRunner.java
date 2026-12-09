@@ -8,7 +8,9 @@ import com.faforever.client.domain.server.GameInfo;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.exception.NotifiableException;
 import com.faforever.client.fa.ForgedAllianceLaunchService;
+import com.faforever.client.api.TokenRetriever;
 import com.faforever.client.fa.RebuiltEngineExecutable;
+import com.faforever.client.fa.RebuiltEngineHandoff;
 import com.faforever.client.fa.RebuiltEngineRelease;
 import com.faforever.client.fa.GameParameters;
 import com.faforever.client.fa.GameParameters.League;
@@ -70,9 +72,11 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -101,6 +105,7 @@ public class GameRunner implements InitializingBean {
   private final FafServerAccessor fafServerAccessor;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
   private final RebuiltEngineRelease rebuiltEngineRelease;
+  private final TokenRetriever tokenRetriever;
   private final CoturnService coturnService;
   private final MapService mapService;
   private final PreferencesService preferencesService;
@@ -220,7 +225,6 @@ public class GameRunner implements InitializingBean {
 
   private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse) {
     int uid = gameLaunchResponse.getUid();
-    iceAdapter.prepare(gameLaunchResponse);
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
 
@@ -262,14 +266,31 @@ public class GameRunner implements InitializingBean {
   CompletableFuture<Void> prepareAndLaunchGameWhenReady(String featuredModName, Set<String> simModUids,
                                                         @Nullable String mapFolderName,
                                                         Supplier<CompletableFuture<GameLaunchResponse>> gameLaunchSupplier) {
-    // A rebuilt engine exe that isn't a release the client can start would refuse the game: say so before the server
-    // is asked for one (hosting, joining or the matchmaker queue). IceAdapterSelector checks again at the launch.
+    return prepareAndLaunchGameWhenReady(featuredModName, simModUids, mapFolderName, gameLaunchSupplier, null);
+  }
+
+  /**
+   * The game's files first (featured mod, sim mods, map), then the game. The original exe: the server is asked for the
+   * game ({@code gameLaunchSupplier}) and the client starts it with the ICE adapter. The rebuilt engine has no GPGNet:
+   * it is handed {@code handoffIntent} and asks the server itself ({@link #handOver}).
+   */
+  @VisibleForTesting
+  CompletableFuture<Void> prepareAndLaunchGameWhenReady(String featuredModName, Set<String> simModUids,
+                                                        @Nullable String mapFolderName,
+                                                        Supplier<CompletableFuture<GameLaunchResponse>> gameLaunchSupplier,
+                                                        @Nullable Map<String, Object> handoffIntent) {
+    // A rebuilt engine exe that isn't a release the client can start would refuse the game: say so before anything
+    // else happens (hosting, joining or the matchmaker queue).
     Path executable = forgedAllianceLaunchService.getExecutablePath();
-    if (executable != null && RebuiltEngineExecutable.isRebuiltEngine(executable)) {
+    boolean rebuiltEngine = executable != null && RebuiltEngineExecutable.isRebuiltEngine(executable);
+    if (rebuiltEngine) {
       try {
         rebuiltEngineRelease.check(executable);
       } catch (RebuiltEngineRelease.NotOfficialException e) {
         return CompletableFuture.failedFuture(e);
+      }
+      if (handoffIntent == null) {
+        return CompletableFuture.failedFuture(new IllegalStateException("the rebuilt engine needs a handoff"));
       }
     }
     CompletableFuture<Void> updateFeaturedModFuture = featuredModService.updateFeaturedModToLatest(featuredModName,
@@ -279,9 +300,71 @@ public class GameRunner implements InitializingBean {
         null) : modService.downloadAndEnableMods(simModUids).toFuture();
     CompletableFuture<Void> downloadMapFuture = mapFolderName == null || mapFolderName.isBlank() ? completedFuture(
         null) : mapService.downloadIfNecessary(mapFolderName).toFuture();
-    return CompletableFuture.allOf(updateFeaturedModFuture, installSimModsFuture, downloadMapFuture)
-                            .thenCompose(_ -> gameLaunchSupplier.get())
-                            .thenCompose(this::startOnlineGame);
+    CompletableFuture<Void> ready = CompletableFuture.allOf(updateFeaturedModFuture, installSimModsFuture,
+                                                            downloadMapFuture);
+    if (rebuiltEngine) {
+      return ready.thenCompose(_ -> handOver(featuredModName, handoffIntent));
+    }
+    return ready.thenCompose(_ -> gameLaunchSupplier.get()).thenCompose(this::startOnlineGame);
+  }
+
+  /**
+   * The rebuilt engine plays the game itself: the client signs out of the lobby server (it keeps one connection per
+   * account, and the game signs in as this player), starts the exe with the handoff, gives it the access token and
+   * {@code intent}, and signs in again once the game has quit.
+   */
+  private CompletableFuture<Void> handOver(String featuredModName, Map<String, Object> intent) {
+    if (!launching.compareAndSet(false, true)) {
+      GameAlreadyStartingException refused = new GameAlreadyStartingException(0);
+      log.info(refused.getMessage());
+      return CompletableFuture.failedFuture(refused);
+    }
+    Map<String, Object> handed = new LinkedHashMap<>(intent);
+    handed.put("files", featuredModName); // the client's init.lua doesn't name the featured mod it readied
+    RebuiltEngineHandoff handoff;
+    try {
+      handoff = new RebuiltEngineHandoff(handed,
+                                         () -> tokenRetriever.getRefreshedTokenValue().block(Duration.ofSeconds(30)),
+                                         this::onHandedOverState);
+    } catch (IOException e) {
+      launching.set(false);
+      return CompletableFuture.failedFuture(e);
+    }
+    fafServerAccessor.disconnect();
+    Process started;
+    try {
+      started = forgedAllianceLaunchService.launchHandedOverGame(handoff.gameArguments());
+    } catch (RuntimeException e) {
+      handoff.close();
+      signInAgain();
+      launching.set(false);
+      return CompletableFuture.failedFuture(e);
+    }
+    return CompletableFuture.completedFuture(started)
+                            .whenCompleteAsync((game, _) -> this.process.set(game), fxApplicationThreadExecutor)
+                            .thenCompose(Process::onExit)
+                            .thenAccept(this::handleTermination)
+                            .whenComplete((_, _) -> {
+                              handoff.close();
+                              signInAgain();
+                            })
+                            .whenCompleteAsync((_, _) -> {
+                              process.set(null);
+                              launching.set(false);
+                            }, fxApplicationThreadExecutor);
+  }
+
+  private void signInAgain() {
+    fafServerAccessor.connectAndLogIn()
+                     .subscribe(_ -> log.info("Signed in to the lobby server again after the rebuilt engine's game"),
+                                throwable -> log.warn("Could not sign in to the lobby server again", throwable));
+  }
+
+  /** What the rebuilt engine's game reports; a failure is shown, the rest goes to the log. */
+  private void onHandedOverState(String state, String detail) {
+    if ("failed".equals(state)) {
+      notificationService.addImmediateWarnNotification("game.rebuiltEngine.failed", detail);
+    }
   }
 
   public void host(NewGameInfo newGameInfo) {
@@ -308,8 +391,8 @@ public class GameRunner implements InitializingBean {
     customGameFuture = prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(),
                                                      newGameInfo.map(),
                                                      () -> fafServerAccessor.requestHostGame(newGameInfo)
-                                                                            .orTimeout(2,
-                                                                                       TimeUnit.MINUTES)).exceptionally(
+                                                                            .orTimeout(2, TimeUnit.MINUTES),
+                                                     hostIntent(newGameInfo)).exceptionally(
         throwable -> {
           throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
           log.error("Game could not be hosted", throwable);
@@ -322,6 +405,12 @@ public class GameRunner implements InitializingBean {
           }
           return null;
         });
+  }
+
+  private static Map<String, Object> hostIntent(NewGameInfo game) {
+    String visibility = game.gameVisibility() == null ? null : game.gameVisibility().name().toLowerCase();
+    return RebuiltEngineHandoff.host(game.title(), game.map(), game.featuredModName(), game.password(), visibility,
+                                     game.ratingMin(), game.ratingMax(), game.enforceRatingRange());
   }
 
   public void join(GameInfo gameInfo) {
@@ -370,8 +459,8 @@ public class GameRunner implements InitializingBean {
     Set<String> simModUIds = game.getSimMods().keySet();
     customGameFuture = prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(),
                                                      () -> fafServerAccessor.requestJoinGame(game.getId(), password)
-                                                                            .orTimeout(2,
-                                                                                       TimeUnit.MINUTES)).exceptionally(
+                                                                            .orTimeout(2, TimeUnit.MINUTES),
+                                                     RebuiltEngineHandoff.join(game.getId(), password)).exceptionally(
         throwable -> {
           switch (ConcurrentUtil.unwrapIfCompletionException(throwable)) {
             case GameJoinFailedException e ->
@@ -409,6 +498,14 @@ public class GameRunner implements InitializingBean {
   }
 
   public void startSearchMatchmaker() {
+    startSearchMatchmaker(List.of(), 1);
+  }
+
+  /**
+   * @param queues    the queues the player searches in; the rebuilt engine is handed them and searches itself
+   * @param partySize the player's party, themselves included; the rebuilt engine searches alone only
+   */
+  public void startSearchMatchmaker(List<String> queues, int partySize) {
     if (isRunning()) {
       log.info("Game is running, ignoring matchmaking search request");
       notificationService.addImmediateWarnNotification("game.gameRunning");
@@ -427,8 +524,15 @@ public class GameRunner implements InitializingBean {
 
     log.info("Matchmaking search has been started");
 
+    Path executable = forgedAllianceLaunchService.getExecutablePath();
+    if (executable != null && RebuiltEngineExecutable.isRebuiltEngine(executable) && partySize > 1) {
+      log.info("The rebuilt engine searches alone only; not searching with a party of {}", partySize);
+      notificationService.addImmediateWarnNotification("teammatchmaking.rebuiltEngine.party");
+      return;
+    }
     matchmakerFuture = prepareAndLaunchGameWhenReady(FAF.getTechnicalName(), Set.of(), null,
-                                                     fafServerAccessor::startSearchMatchmaker);
+                                                     fafServerAccessor::startSearchMatchmaker,
+                                                     queues.isEmpty() ? null : RebuiltEngineHandoff.queue(queues));
 
     matchmakerFuture.whenComplete((_, throwable) -> {
       if (throwable != null) {
@@ -474,7 +578,7 @@ public class GameRunner implements InitializingBean {
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
     gameKilled = false;
-    return forgedAllianceLaunchService.launchOnlineGame(gameParameters, gpgPort, replayPort, iceAdapter.gameArguments());
+    return forgedAllianceLaunchService.launchOnlineGame(gameParameters, gpgPort, replayPort);
   }
 
   private CompletableFuture<Integer> startIceAdapter(int uid) {

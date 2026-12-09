@@ -332,7 +332,10 @@ public class TeamMatchmakingService implements InitializingBean {
   private void onInQueueChange(Boolean newValue) {
     if (newValue) {
       searching.set(true);
-      gameRunner.startSearchMatchmaker();
+      gameRunner.startSearchMatchmaker(queues.stream()
+                                             .filter(queue -> queue.getMatchingStatus() == MatchingStatus.SEARCHING)
+                                             .map(MatchmakerQueueInfo::getTechnicalName)
+                                             .toList(), party.getMembers().size());
     }
 
     if (!newValue) {

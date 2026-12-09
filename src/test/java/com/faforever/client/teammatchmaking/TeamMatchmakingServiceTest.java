@@ -83,6 +83,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -306,13 +307,13 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
 
     searchInfoTestPublisher.next(message);
 
-    verify(gameRunner, never()).startSearchMatchmaker();
+    verify(gameRunner, never()).startSearchMatchmaker(any(), anyInt());
 
     SearchInfo message2 = new SearchInfo("queue1", MatchmakerState.START);
 
     searchInfoTestPublisher.next(message2);
 
-    verify(gameRunner).startSearchMatchmaker();
+    verify(gameRunner).startSearchMatchmaker(List.of("queue1"), 0);
     assertThat(instance.isInQueue(), is(true));
     assertThat(instance.getQueues().getFirst().isSelected(), is(true));
   }

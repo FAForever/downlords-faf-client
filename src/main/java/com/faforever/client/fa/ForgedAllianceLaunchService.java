@@ -53,7 +53,7 @@ public class ForgedAllianceLaunchService {
     return launch(launchCommand);
   }
 
-  public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs) {
+  public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort) {
     PlayerInfo currentPlayer = playerService.getCurrentPlayer();
 
     Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(currentPlayer.getLeaderboardRatings()).map(
@@ -71,7 +71,6 @@ public class ForgedAllianceLaunchService {
                                                                 .team(gameParameters.team())
                                                                 .gameOptions(gameParameters.gameOptions())
                                                                 .additionalArgs(gameParameters.additionalArgs())
-                                                                .clientArgs(networkArgs)
                                                                 .clan(currentPlayer.getClan())
                                                                 .country(currentPlayer.getCountry())
                                                                 .username(currentPlayer.getUsername())
@@ -90,6 +89,17 @@ public class ForgedAllianceLaunchService {
     return launch(commandBuilder.build());
   }
 
+
+  /**
+   * The rebuilt engine, handed a game ({@link RebuiltEngineHandoff}): its usual switches and the handoff's. It signs in
+   * and gets the game's own switches from the lobby server itself.
+   */
+  public Process launchHandedOverGame(List<String> handoffArgs) {
+    List<String> launchCommand = defaultLaunchCommand().clientArgs(handoffArgs)
+                                                       .logFile(loggingService.getNewGameLogFile(0))
+                                                       .build();
+    return launch(launchCommand);
+  }
 
   public Process startReplay(Path path, @Nullable Integer replayId) {
     int checkedReplayId = Objects.requireNonNullElse(replayId, -1);
