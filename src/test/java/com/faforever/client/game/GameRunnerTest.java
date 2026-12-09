@@ -558,6 +558,27 @@ public class GameRunnerTest extends ServiceTest {
     verify(fafServerAccessor).disconnect();
     verify(fafServerAccessor, never()).requestJoinGame(anyInt(), any());
     verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(fafServerAccessor, never()).connectAndLogIn();
+  }
+
+  @Test
+  public void theClientSignsInAgainOnceTheRebuiltEnginesGameHasQuit(@TempDir Path bin) throws Exception {
+    GameInfo game = GameInfoBuilder.create().defaultValues().get();
+    mockJoinGame(game);
+    Path exe = com.faforever.client.fa.TestExecutables.writeRebuiltEngine(bin.resolve("main.exe"), "2026.12.004",
+                                                                          com.faforever.client.fa.RebuiltEngineExecutable.OUTSIDE_LAUNCH);
+    when(forgedAllianceLaunchService.getExecutablePath()).thenReturn(exe);
+    when(forgedAllianceLaunchService.launchHandedOverGame(any())).thenReturn(process);
+    CompletableFuture<Process> exit = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exit);
+    when(fafServerAccessor.connectAndLogIn()).thenReturn(Mono.empty());
+
+    instance.join(game);
+    verify(forgedAllianceLaunchService, timeout(5000)).launchHandedOverGame(any());
+    verify(fafServerAccessor, never()).connectAndLogIn();
+
+    exit.complete(process);
+    verify(fafServerAccessor, timeout(5000)).connectAndLogIn();
   }
 
   @Test
