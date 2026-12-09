@@ -45,6 +45,19 @@ public final class TestExecutables {
   }
 
   /**
+   * A rebuilt engine exe: its product name, {@code build} as its FileVersion (so two builds differ in content) and, when
+   * not null, {@code outsideLaunch} as its ScfaOutsideLaunch value.
+   */
+  public static Path writeRebuiltEngine(Path file, String build, String outsideLaunch) throws IOException {
+    byte[] strings = outsideLaunch == null
+        ? node("040904b0", 1, new byte[0], 0, string("ProductName", PRODUCT_NAME), string("FileVersion", build))
+        : node("040904b0", 1, new byte[0], 0, string("ProductName", PRODUCT_NAME), string("FileVersion", build),
+               string("ScfaOutsideLaunch", outsideLaunch));
+    byte[] stringFileInfo = node("StringFileInfo", 1, new byte[0], 0, strings);
+    return write(file, false, resourceSection(RT_VERSION, node("VS_VERSION_INFO", 0, new byte[52], 52, stringFileInfo)));
+  }
+
+  /**
    * An exe whose version resource has strings, but no ProductName among them.
    */
   public static Path writeWithoutProductName(Path file) throws IOException {

@@ -45,6 +45,7 @@ public class ForgedAllianceLaunchService {
   private final LoggingService loggingService;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
   private final DataPrefs dataPrefs;
+  private final RebuiltEngineRelease rebuiltEngineRelease;
 
   public Process launchOfflineGame(String map) {
     List<String> launchCommand = defaultLaunchCommand().map(map).logFile(loggingService.getNewGameLogFile(0)).build();
@@ -114,14 +115,18 @@ public class ForgedAllianceLaunchService {
 
   /**
    * The exe games start: the rebuilt engine's 32-bit build when its setup installed it in the bin folder, beside
-   * ForgedAlliance.exe (which it leaves alone), else ForgedAlliance.exe. The rebuilt engine then plays on its own network
-   * and only as an official release ({@link RebuiltEngineRelease}).
+   * ForgedAlliance.exe (which it leaves alone), and it is an official release the client can start
+   * ({@link RebuiltEngineRelease}); else ForgedAlliance.exe. The rebuilt engine plays on its own network.
    */
   public Path getExecutablePath() {
     Path bin = dataPrefs.getBinDirectory();
     Path rebuiltEngine = bin.resolve(REBUILT_ENGINE_EXE);
     if (Files.isRegularFile(rebuiltEngine) && RebuiltEngineExecutable.isRebuiltEngine(rebuiltEngine)) {
-      return rebuiltEngine;
+      if (rebuiltEngineRelease.isOfficial(rebuiltEngine)) {
+        return rebuiltEngine;
+      }
+      log.info("`{}` is the rebuilt engine but not a release the client can start; using {}", rebuiltEngine,
+               FORGED_ALLIANCE_EXE);
     }
     return bin.resolve(FORGED_ALLIANCE_EXE);
   }

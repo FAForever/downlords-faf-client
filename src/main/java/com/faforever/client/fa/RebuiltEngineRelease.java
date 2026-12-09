@@ -63,9 +63,58 @@ public class RebuiltEngineRelease {
     }
   }
 
-  /** Returns the release's tag when {@code executable} is an official release, else throws {@link NotOfficialException}. */
+  /** The last check's answer, kept while the exe is the same file (path, size, time). */
+  private record Checked(Path path, long size, long modified, String tag, NotOfficialException refusal) {}
+
+  private volatile Checked lastChecked;
+
+  /** Whether {@code executable} passes {@link #check}, without the exception. */
+  public boolean isOfficial(Path executable) {
+    try {
+      check(executable);
+      return true;
+    } catch (NotOfficialException e) {
+      return false;
+    }
+  }
+
+  /**
+   * Returns the release's tag when {@code executable} is an official release that takes a game the client starts, else
+   * throws {@link NotOfficialException}. The answer is kept while the file stays the same.
+   */
   public String check(Path executable) {
-    Path folder = executable.toAbsolutePath().getParent();
+    Path path = executable.toAbsolutePath();
+    long size;
+    long modified;
+    try {
+      size = Files.size(path);
+      modified = Files.getLastModifiedTime(path).toMillis();
+    } catch (IOException e) {
+      throw new NotOfficialException(executable, "the exe can't be read");
+    }
+    Checked last = lastChecked;
+    if (last == null || !last.path().equals(path) || last.size() != size || last.modified() != modified) {
+      String tag = null;
+      NotOfficialException refusal = null;
+      try {
+        tag = checkNow(path);
+      } catch (NotOfficialException e) {
+        refusal = e;
+      }
+      last = new Checked(path, size, modified, tag, refusal);
+      lastChecked = last;
+    }
+    if (last.refusal() != null) {
+      throw last.refusal();
+    }
+    return last.tag();
+  }
+
+  private String checkNow(Path executable) {
+    if (!RebuiltEngineExecutable.takesOutsideLaunch(executable)) {
+      throw new NotOfficialException(executable, "this version of it can't be started by the client; update it");
+    }
+    Path folder = executable.getParent();
     byte[] manifest;
     byte[] signature;
     try {

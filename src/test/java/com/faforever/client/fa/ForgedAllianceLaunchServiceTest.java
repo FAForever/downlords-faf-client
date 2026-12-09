@@ -37,6 +37,8 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
   private ForgedAlliancePrefs forgedAlliancePrefs;
   @Spy
   private DataPrefs dataPrefs;
+  @Mock
+  private RebuiltEngineRelease rebuiltEngineRelease;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -89,7 +91,11 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
     TestExecutables.write(bin.resolve("main.exe"), false, "Something else");
     assertEquals(bin.resolve("ForgedAlliance.exe"), instance.getExecutablePath());
 
-    TestExecutables.write(bin.resolve("main.exe"), false, RebuiltEngineExecutable.PRODUCT_NAME);
-    assertEquals(bin.resolve("main.exe"), instance.getExecutablePath());
+    // The rebuilt engine, but not a release the client can start: FAF's exe, so games still start.
+    Path mainExe = TestExecutables.write(bin.resolve("main.exe"), false, RebuiltEngineExecutable.PRODUCT_NAME);
+    assertEquals(bin.resolve("ForgedAlliance.exe"), instance.getExecutablePath());
+
+    when(rebuiltEngineRelease.isOfficial(mainExe)).thenReturn(true);
+    assertEquals(mainExe, instance.getExecutablePath());
   }
 }

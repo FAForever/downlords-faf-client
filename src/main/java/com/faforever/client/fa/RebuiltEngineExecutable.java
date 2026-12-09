@@ -25,6 +25,9 @@ public class RebuiltEngineExecutable {
   /** The product name the rebuilt engine writes into its version resource. */
   public final String PRODUCT_NAME = "scfa-re";
 
+  /** How the rebuilt engine says it takes a game the client starts: on its own network, as a signed release. */
+  public final String OUTSIDE_LAUNCH = "native-signed";
+
   /** Every product name it has had: builds before the project's rename say "faf-re". */
   public final List<String> PRODUCT_NAMES = List.of(PRODUCT_NAME, "faf-re");
 
@@ -39,10 +42,23 @@ public class RebuiltEngineExecutable {
     return readProductName(executable).map(PRODUCT_NAMES::contains).orElse(false);
   }
 
+  /**
+   * Whether the exe takes a game the client starts: the rebuilt engine says so with {@link #OUTSIDE_LAUNCH} in its
+   * version resource. Its builds before that either took the lobby link on any network or ignored it.
+   */
+  public boolean takesOutsideLaunch(Path executable) {
+    return readVersionString(executable, "ScfaOutsideLaunch").map(OUTSIDE_LAUNCH::equals).orElse(false);
+  }
+
   public Optional<String> readProductName(Path executable) {
+    return readVersionString(executable, "ProductName");
+  }
+
+  /** A string of the exe's version resource, from its first string table that has it. */
+  public Optional<String> readVersionString(Path executable, String name) {
     try (FileChannel channel = FileChannel.open(executable)) {
       ByteBuffer versionInfo = readVersionResource(channel);
-      return versionInfo == null ? Optional.empty() : findProductName(versionInfo);
+      return versionInfo == null ? Optional.empty() : findString(versionInfo, name);
     } catch (IOException | RuntimeException e) {
       log.debug("Could not read the version resource of `{}`", executable, e);
       return Optional.empty();
@@ -109,14 +125,14 @@ public class RebuiltEngineExecutable {
   /**
    * VS_VERSIONINFO holds StringFileInfo, which holds one string table per language, which holds the strings.
    */
-  private Optional<String> findProductName(ByteBuffer versionInfo) {
+  private Optional<String> findString(ByteBuffer versionInfo, String name) {
     for (int fileInfo = firstChild(versionInfo, 0); fileInfo < end(versionInfo, 0); fileInfo = next(versionInfo, fileInfo)) {
       if (!key(versionInfo, fileInfo).equals("StringFileInfo")) {
         continue;
       }
       for (int table = firstChild(versionInfo, fileInfo); table < end(versionInfo, fileInfo); table = next(versionInfo, table)) {
         for (int string = firstChild(versionInfo, table); string < end(versionInfo, table); string = next(versionInfo, string)) {
-          if (key(versionInfo, string).equals("ProductName")) {
+          if (key(versionInfo, string).equals(name)) {
             return Optional.of(text(versionInfo, valueStart(versionInfo, string), Short.toUnsignedInt(versionInfo.getShort(string + 2))));
           }
         }

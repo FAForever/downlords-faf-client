@@ -12,6 +12,7 @@ import com.faforever.client.domain.api.MapVersion;
 import com.faforever.client.domain.server.GameInfo;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.fa.ForgedAllianceLaunchService;
+import com.faforever.client.fa.RebuiltEngineRelease;
 import com.faforever.client.fa.GameParameters;
 import com.faforever.client.fa.relay.ice.CoturnService;
 import com.faforever.client.fa.relay.ice.IceAdapter;
@@ -107,6 +108,8 @@ public class GameRunnerTest extends ServiceTest {
   private MapService mapService;
   @Mock
   private ForgedAllianceLaunchService forgedAllianceLaunchService;
+  @Mock
+  private RebuiltEngineRelease rebuiltEngineRelease;
   @Mock
   private PlayerService playerService;
   @Mock

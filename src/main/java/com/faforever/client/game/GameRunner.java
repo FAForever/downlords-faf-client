@@ -8,6 +8,8 @@ import com.faforever.client.domain.server.GameInfo;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.exception.NotifiableException;
 import com.faforever.client.fa.ForgedAllianceLaunchService;
+import com.faforever.client.fa.RebuiltEngineExecutable;
+import com.faforever.client.fa.RebuiltEngineRelease;
 import com.faforever.client.fa.GameParameters;
 import com.faforever.client.fa.GameParameters.League;
 import com.faforever.client.fa.relay.ice.CoturnService;
@@ -98,6 +100,7 @@ public class GameRunner implements InitializingBean {
 
   private final FafServerAccessor fafServerAccessor;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
+  private final RebuiltEngineRelease rebuiltEngineRelease;
   private final CoturnService coturnService;
   private final MapService mapService;
   private final PreferencesService preferencesService;
@@ -259,6 +262,16 @@ public class GameRunner implements InitializingBean {
   CompletableFuture<Void> prepareAndLaunchGameWhenReady(String featuredModName, Set<String> simModUids,
                                                         @Nullable String mapFolderName,
                                                         Supplier<CompletableFuture<GameLaunchResponse>> gameLaunchSupplier) {
+    // A rebuilt engine exe that isn't a release the client can start would refuse the game: say so before the server
+    // is asked for one (hosting, joining or the matchmaker queue). IceAdapterSelector checks again at the launch.
+    Path executable = forgedAllianceLaunchService.getExecutablePath();
+    if (executable != null && RebuiltEngineExecutable.isRebuiltEngine(executable)) {
+      try {
+        rebuiltEngineRelease.check(executable);
+      } catch (RebuiltEngineRelease.NotOfficialException e) {
+        return CompletableFuture.failedFuture(e);
+      }
+    }
     CompletableFuture<Void> updateFeaturedModFuture = featuredModService.updateFeaturedModToLatest(featuredModName,
                                                                                                    false);
 
