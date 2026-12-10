@@ -2,7 +2,11 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsPosix;
+import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.update.GitHubRelease;
 import com.faforever.client.update.Version;
@@ -22,6 +26,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -37,6 +42,10 @@ public class IceService {
 
   private static final String ICE_ADAPTER_JAR_FILENAME_FORMAT = "faf-ice-adapter-%s.jar";
   private static final Pattern ICE_ADAPTER_JAR_FILENAME_PATTERN = Pattern.compile("faf-ice-adapter-(.+)\\.jar");
+  private static final String JUICE_WINDOWS_FILENAME_FORMAT = "juice-ice-adapter-%s-windows.exe";
+  private static final Pattern JUICE_WINDOWS_FILENAME_PATTERN = Pattern.compile("juice-ice-adapter-(.+)-windows\\.exe");
+  private static final String JUICE_LINUX_FILENAME_FORMAT = "juice-ice-adapter-%s-linux";
+  private static final Pattern JUICE_LINUX_FILENAME_PATTERN = Pattern.compile("juice-ice-adapter-(.+)-linux");
   private static final String AOT_CACHE_FILENAME_FORMAT = "faf-ice-adapter-%s-client-%s-jvm-%s.aot";
   private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
   private static final String AOT_TRAINING_FILE_EXTENSION = ".training";
@@ -44,33 +53,62 @@ public class IceService {
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
+  private final OperatingSystem operatingSystem;
   private final TaskService taskService;
   private final WebClient defaultWebClient;
   private final ObjectFactory<DownloadIceAdapterTask> downloadIceAdapterTaskFactory;
 
+  public boolean isJuiceSupported() {
+    return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
+  }
+
   /**
-   * Resolves the jar of the latest ICE adapter release, downloading it if necessary. If the latest version cannot be
-   * determined or downloaded (e.g. GitHub is unreachable or rate limited), falls back to the newest locally available
-   * jar.
+   * Resolves the artifact of the latest ICE adapter release for the given adapter type, downloading it if necessary.
+   * If the latest version cannot be determined or downloaded (e.g. GitHub is unreachable or rate limited), falls back
+   * to the newest locally available artifact.
    *
+   * @param type which ICE adapter implementation to resolve
    * @param usePreRelease whether pre-releases should be considered when determining the latest version
    */
   @Cacheable(value = CacheNames.ICE_ADAPTER, sync = true)
-  public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
-    Mono<String> latestVersion = usePreRelease ? queryLatestVersionIncludingPreReleases() : queryLatestVersion();
+  public Mono<Path> getNewestIceAdapter(IceAdapterType type, boolean usePreRelease) {
+    IceAdapterType effectiveType = type == IceAdapterType.JUICE && isJuiceSupported()
+        ? IceAdapterType.JUICE
+        : IceAdapterType.JAVA;
+
+    String latestUrl = effectiveType == IceAdapterType.JUICE
+        ? clientProperties.getJuiceIceAdapter().getQueryLatestVersionUrl()
+        : clientProperties.getIceAdapter().getQueryLatestVersionUrl();
+    String releasesUrl = effectiveType == IceAdapterType.JUICE
+        ? clientProperties.getJuiceIceAdapter().getQueryReleasesUrl()
+        : clientProperties.getIceAdapter().getQueryReleasesUrl();
+
+    Mono<String> latestVersion = usePreRelease
+        ? queryLatestVersionIncludingPreReleases(releasesUrl)
+        : queryLatestVersion(latestUrl);
+
     return latestVersion.flatMap(version -> {
-      Path iceAdapterJar = getIceAdapterJarPath(version);
-      return downloadIceAdapterIfNecessary(version, iceAdapterJar).thenReturn(iceAdapterJar);
-    }).onErrorResume(throwable -> findNewestLocalIceAdapterJar().map(iceAdapterJar -> {
-      log.warn("Could not get latest ICE adapter, falling back to `{}`", iceAdapterJar, throwable);
-      return Mono.just(iceAdapterJar);
+      Path artifactPath = getIceAdapterPath(effectiveType, version);
+      return downloadIceAdapterIfNecessary(effectiveType, version, artifactPath).thenReturn(artifactPath);
+    }).onErrorResume(throwable -> findNewestLocalIceAdapter(effectiveType).map(artifactPath -> {
+      log.warn("Could not get latest ICE adapter, falling back to `{}`", artifactPath, throwable);
+      return Mono.just(artifactPath);
     }).orElseGet(() -> Mono.error(throwable)));
+  }
+
+  @Cacheable(value = CacheNames.ICE_ADAPTER, sync = true)
+  public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
+    return getNewestIceAdapter(IceAdapterType.JAVA, usePreRelease);
   }
 
   @VisibleForTesting
   Mono<String> queryLatestVersion() {
+    return queryLatestVersion(clientProperties.getIceAdapter().getQueryLatestVersionUrl());
+  }
+
+  private Mono<String> queryLatestVersion(String url) {
     return defaultWebClient.get()
-                           .uri(clientProperties.getIceAdapter().getQueryLatestVersionUrl())
+                           .uri(url)
                            .accept(MediaType.parseMediaType("application/vnd.github.v3+json"))
                            .retrieve()
                            .bodyToMono(GitHubRelease.class)
@@ -83,8 +121,12 @@ public class IceService {
    */
   @VisibleForTesting
   Mono<String> queryLatestVersionIncludingPreReleases() {
+    return queryLatestVersionIncludingPreReleases(clientProperties.getIceAdapter().getQueryReleasesUrl());
+  }
+
+  private Mono<String> queryLatestVersionIncludingPreReleases(String url) {
     return defaultWebClient.get()
-                           .uri(clientProperties.getIceAdapter().getQueryReleasesUrl())
+                           .uri(url)
                            .accept(MediaType.parseMediaType("application/vnd.github.v3+json"))
                            .retrieve()
                            .bodyToFlux(GitHubRelease.class)
@@ -96,29 +138,57 @@ public class IceService {
 
   @VisibleForTesting
   Optional<Path> findNewestLocalIceAdapterJar() {
+    return findNewestLocalIceAdapter(IceAdapterType.JAVA);
+  }
+
+  @VisibleForTesting
+  Optional<Path> findNewestLocalIceAdapter(IceAdapterType type) {
     Path iceAdapterDirectory = dataPrefs.getIceAdapterDirectory();
     if (!Files.isDirectory(iceAdapterDirectory)) {
       return Optional.empty();
     }
 
+    Pattern pattern = getFilenamePattern(type);
+    boolean requireExecutable = type == IceAdapterType.JUICE && operatingSystem instanceof OsPosix;
     try (Stream<Path> files = Files.list(iceAdapterDirectory)) {
       return files.filter(Files::isRegularFile)
-                  .filter(file -> ICE_ADAPTER_JAR_FILENAME_PATTERN.matcher(file.getFileName().toString()).matches())
-                  .max(Comparator.comparing(IceService::getIceAdapterJarVersion));
+                  .filter(file -> !requireExecutable || Files.isExecutable(file))
+                  .filter(file -> pattern.matcher(file.getFileName().toString()).matches())
+                  .max(Comparator.comparing(file -> getArtifactVersion(file, pattern)));
     } catch (IOException e) {
       log.warn("Could not list ICE adapter directory `{}`", iceAdapterDirectory, e);
       return Optional.empty();
     }
   }
 
-  private static ComparableVersion getIceAdapterJarVersion(Path iceAdapterJar) {
-    Matcher matcher = ICE_ADAPTER_JAR_FILENAME_PATTERN.matcher(iceAdapterJar.getFileName().toString());
+  private Pattern getFilenamePattern(IceAdapterType type) {
+    if (type == IceAdapterType.JUICE) {
+      return operatingSystem instanceof OsPosix ? JUICE_LINUX_FILENAME_PATTERN : JUICE_WINDOWS_FILENAME_PATTERN;
+    }
+    return ICE_ADAPTER_JAR_FILENAME_PATTERN;
+  }
+
+  private static ComparableVersion getArtifactVersion(Path artifactPath, Pattern pattern) {
+    Matcher matcher = pattern.matcher(artifactPath.getFileName().toString());
     return new ComparableVersion(matcher.matches() ? matcher.group(1) : "");
+  }
+
+  private static ComparableVersion getIceAdapterJarVersion(Path iceAdapterJar) {
+    return getArtifactVersion(iceAdapterJar, ICE_ADAPTER_JAR_FILENAME_PATTERN);
   }
 
   @VisibleForTesting
   Path getIceAdapterJarPath(String version) {
-    return dataPrefs.getIceAdapterDirectory().resolve(String.format(ICE_ADAPTER_JAR_FILENAME_FORMAT, version));
+    return getIceAdapterPath(IceAdapterType.JAVA, version);
+  }
+
+  @VisibleForTesting
+  Path getIceAdapterPath(IceAdapterType type, String version) {
+    String format = switch (type) {
+      case JAVA -> ICE_ADAPTER_JAR_FILENAME_FORMAT;
+      case JUICE -> operatingSystem instanceof OsPosix ? JUICE_LINUX_FILENAME_FORMAT : JUICE_WINDOWS_FILENAME_FORMAT;
+    };
+    return dataPrefs.getIceAdapterDirectory().resolve(String.format(format, version));
   }
 
   /**
@@ -179,15 +249,35 @@ public class IceService {
 
   @VisibleForTesting
   Mono<Void> downloadIceAdapterIfNecessary(String version, Path iceAdapterJar) {
-    if (Files.exists(iceAdapterJar)) {
+    return downloadIceAdapterIfNecessary(IceAdapterType.JAVA, version, iceAdapterJar);
+  }
+
+  @VisibleForTesting
+  Mono<Void> downloadIceAdapterIfNecessary(IceAdapterType type, String version, Path artifactPath) {
+    boolean markExecutable = type == IceAdapterType.JUICE && operatingSystem instanceof OsPosix;
+    if (Files.exists(artifactPath)) {
       log.info("Found ICE adapter version: {}", version);
+      if (markExecutable && !Files.isExecutable(artifactPath) && !artifactPath.toFile().setExecutable(true, false)) {
+        log.warn("Could not mark ICE adapter `{}` as executable", artifactPath);
+      }
       return Mono.empty();
     }
 
-    log.info("Downloading ICE adapter version: {}", version);
+    log.info("Downloading ICE adapter ({}) version: {}", type, version);
     DownloadIceAdapterTask downloadIceAdapterTask = downloadIceAdapterTaskFactory.getObject();
     downloadIceAdapterTask.setVersion(version);
-    downloadIceAdapterTask.setTargetFile(iceAdapterJar);
+    downloadIceAdapterTask.setTargetFile(artifactPath);
+    downloadIceAdapterTask.setDownloadUrlFormats(getDownloadUrlFormats(type));
+    downloadIceAdapterTask.setExecutable(markExecutable);
     return taskService.submitTask(downloadIceAdapterTask).getMono();
+  }
+
+  private List<String> getDownloadUrlFormats(IceAdapterType type) {
+    if (type == IceAdapterType.JUICE) {
+      return operatingSystem instanceof OsPosix
+          ? clientProperties.getJuiceIceAdapter().getLinuxDownloadUrlFormats()
+          : clientProperties.getJuiceIceAdapter().getWindowsDownloadUrlFormats();
+    }
+    return clientProperties.getIceAdapter().getDownloadUrlFormats();
   }
 }

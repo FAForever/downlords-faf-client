@@ -43,6 +43,15 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
   @VisibleForTesting
   private Path targetFile;
 
+  @Setter
+  @Getter
+  @VisibleForTesting
+  private List<String> downloadUrlFormats;
+
+  @Setter
+  @Getter
+  private boolean executable;
+
   @Autowired
   public DownloadIceAdapterTask(ClientProperties clientProperties, I18n i18n) {
     super(Priority.HIGH);
@@ -58,18 +67,23 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
 
     updateTitle(i18n.get("iceAdapter.download.title", version));
 
-    List<String> downloadUrlFormats = clientProperties.getIceAdapter().getDownloadUrlFormats();
-    if (downloadUrlFormats.isEmpty()) {
+    List<String> urlFormats = downloadUrlFormats != null
+        ? downloadUrlFormats
+        : clientProperties.getIceAdapter().getDownloadUrlFormats();
+    if (urlFormats == null || urlFormats.isEmpty()) {
       throw new IllegalStateException("No ICE adapter download URLs configured");
     }
 
     Files.createDirectories(targetFile.getParent());
 
     IOException lastException = null;
-    for (String downloadUrlFormat : downloadUrlFormats) {
+    for (String downloadUrlFormat : urlFormats) {
       URL url = URI.create(String.format(downloadUrlFormat, version)).toURL();
       try {
         downloadTo(url);
+        if (executable && !targetFile.toFile().setExecutable(true, false)) {
+          log.warn("Could not mark ICE adapter `{}` as executable", targetFile);
+        }
         return null;
       } catch (IOException e) {
         log.warn("Could not download ICE adapter version `{}` from `{}`: {}", version, url, e.toString());

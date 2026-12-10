@@ -1,7 +1,12 @@
 package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsMac;
+import com.faforever.client.os.OsPosix;
+import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.client.update.Version;
@@ -46,6 +51,8 @@ public class IceServiceTest extends ServiceTest {
   private DownloadIceAdapterTask downloadIceAdapterTask;
 
   private MockWebServer mockGitHub;
+  private ClientProperties clientProperties;
+  private DataPrefs dataPrefs;
   private IceService instance;
 
   @BeforeEach
@@ -53,17 +60,22 @@ public class IceServiceTest extends ServiceTest {
     mockGitHub = new MockWebServer();
     mockGitHub.start();
 
-    ClientProperties clientProperties = new ClientProperties();
+    clientProperties = new ClientProperties();
     clientProperties.getIceAdapter()
                     .setQueryLatestVersionUrl(
                         String.format("http://localhost:%s/releases/latest", mockGitHub.getPort()));
     clientProperties.getIceAdapter()
                     .setQueryReleasesUrl(String.format("http://localhost:%s/releases", mockGitHub.getPort()));
+    clientProperties.getJuiceIceAdapter()
+                    .setQueryLatestVersionUrl(
+                        String.format("http://localhost:%s/juice/releases/latest", mockGitHub.getPort()));
+    clientProperties.getJuiceIceAdapter()
+                    .setQueryReleasesUrl(String.format("http://localhost:%s/juice/releases", mockGitHub.getPort()));
 
-    DataPrefs dataPrefs = new DataPrefs();
+    dataPrefs = new DataPrefs();
     dataPrefs.setBaseDataDirectory(tempDirectory);
 
-    instance = new IceService(clientProperties, dataPrefs, taskService, WebClient.builder().build(),
+    instance = new IceService(clientProperties, dataPrefs, new OsWindows(), taskService, WebClient.builder().build(),
                               downloadIceAdapterTaskFactory);
   }
 
@@ -270,5 +282,56 @@ public class IceServiceTest extends ServiceTest {
     assertTrue(first.getFileName().toString().endsWith(".training"));
     assertFalse(Files.exists(leftover));
     assertTrue(Files.exists(otherCache));
+  }
+
+  @Test
+  public void testGetNewestJuiceIceAdapterWindows() throws Exception {
+    prepareLatestReleaseResponse("v0.2.0");
+    Path expectedBinary = dataPrefs.getIceAdapterDirectory().resolve("juice-ice-adapter-v0.2.0-windows.exe");
+    when(downloadIceAdapterTaskFactory.getObject()).thenReturn(downloadIceAdapterTask);
+    when(taskService.submitTask(downloadIceAdapterTask)).thenReturn(downloadIceAdapterTask);
+    when(downloadIceAdapterTask.getMono()).thenReturn(Mono.empty());
+
+    StepVerifier.create(instance.getNewestIceAdapter(IceAdapterType.JUICE, false))
+                .expectNext(expectedBinary)
+                .verifyComplete();
+
+    verify(downloadIceAdapterTask).setVersion("v0.2.0");
+    verify(downloadIceAdapterTask).setTargetFile(expectedBinary);
+    verify(downloadIceAdapterTask).setDownloadUrlFormats(clientProperties.getJuiceIceAdapter().getWindowsDownloadUrlFormats());
+    verify(downloadIceAdapterTask).setExecutable(false);
+  }
+
+  @Test
+  public void testGetNewestJuiceIceAdapterLinux() throws Exception {
+    IceService linuxService = new IceService(clientProperties, dataPrefs, new OsPosix(), taskService,
+                                             WebClient.builder().build(), downloadIceAdapterTaskFactory);
+    prepareLatestReleaseResponse("v0.2.0");
+    Path expectedBinary = dataPrefs.getIceAdapterDirectory().resolve("juice-ice-adapter-v0.2.0-linux");
+    when(downloadIceAdapterTaskFactory.getObject()).thenReturn(downloadIceAdapterTask);
+    when(taskService.submitTask(downloadIceAdapterTask)).thenReturn(downloadIceAdapterTask);
+    when(downloadIceAdapterTask.getMono()).thenReturn(Mono.empty());
+
+    StepVerifier.create(linuxService.getNewestIceAdapter(IceAdapterType.JUICE, false))
+                .expectNext(expectedBinary)
+                .verifyComplete();
+
+    verify(downloadIceAdapterTask).setExecutable(true);
+    verify(downloadIceAdapterTask).setDownloadUrlFormats(clientProperties.getJuiceIceAdapter().getLinuxDownloadUrlFormats());
+  }
+
+  @Test
+  public void testGetNewestJuiceIceAdapterFallsBackToJavaOnMac() throws Exception {
+    IceService macService = new IceService(clientProperties, dataPrefs, new OsMac(), taskService,
+                                           WebClient.builder().build(), downloadIceAdapterTaskFactory);
+    assertFalse(macService.isJuiceSupported());
+    prepareLatestReleaseResponse("3.3.14");
+    Path expectedJar = dataPrefs.getIceAdapterDirectory().resolve("faf-ice-adapter-3.3.14.jar");
+    Files.createDirectories(expectedJar.getParent());
+    Files.createFile(expectedJar);
+
+    StepVerifier.create(macService.getNewestIceAdapter(IceAdapterType.JUICE, false))
+                .expectNext(expectedJar)
+                .verifyComplete();
   }
 }

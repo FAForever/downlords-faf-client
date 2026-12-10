@@ -62,6 +62,15 @@ faf-client:
       - https://downloads.faforever.com/ice-adapter/faf-ice-adapter-%1$s-nojfx.jar
       - https://github.com/${faf-client.ice-adapter.repoAndOwnerName}/releases/download/%1$s/faf-ice-adapter-%1$s-nojfx.jar
 
+  juice-ice-adapter:
+    repoAndOwnerName: GodFuper/juice-ice-adapter
+    queryLatestVersionUrl: https://api.github.com/repos/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/latest
+    queryReleasesUrl: https://api.github.com/repos/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases
+    windowsDownloadUrlFormats:
+      - https://github.com/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/download/%1$s/juice-ice-adapter-%1$s-windows.exe
+    linuxDownloadUrlFormats:
+      - https://github.com/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/download/%1$s/juice-ice-adapter-%1$s-linux
+
   faf-debugger:
     repoAndOwnerName: FAForever/FADeepProbe
     queryLatestVersionUrl: https://api.github.com/repos/${faf-client.faf-debugger.repoAndOwnerName}/releases/latest

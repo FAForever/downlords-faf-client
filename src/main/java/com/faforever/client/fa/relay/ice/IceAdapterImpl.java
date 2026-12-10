@@ -4,11 +4,13 @@ import com.faforever.client.api.TokenRetriever;
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.fa.GameFullNotifier;
+import com.faforever.client.logging.LoggingService;
 import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsUtils;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.preferences.Preferences;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.util.JavaUtil;
@@ -43,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -75,6 +78,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   private final GameFullNotifier gameFullNotifier;
   private final ClientProperties clientProperties;
   private final IceService iceService;
+  private final LoggingService loggingService;
 
   private final IceAdapterApi iceAdapterProxy = newIceAdapterProxy();
   /** AOT caches currently being recorded by a running ICE adapter, so only one run records each cache. */
@@ -138,9 +142,17 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
   @Override
   public CompletableFuture<Integer> start(int gameId, boolean forceRelay) {
-    return iceService.getNewestIceAdapter(forgedAlliancePrefs.isUseIceAdapterPreRelease())
+    IceAdapterType requestedType = Objects.requireNonNullElse(forgedAlliancePrefs.getIceAdapterType(), IceAdapterType.JAVA);
+    IceAdapterType effectiveType = requestedType == IceAdapterType.JUICE && iceService.isJuiceSupported()
+        ? IceAdapterType.JUICE
+        : IceAdapterType.JAVA;
+    if (requestedType == IceAdapterType.JUICE && effectiveType != IceAdapterType.JUICE) {
+      log.warn("Juice ICE adapter is not supported on this OS, falling back to Java ICE adapter");
+    }
+
+    return iceService.getNewestIceAdapter(effectiveType, forgedAlliancePrefs.isUseIceAdapterPreRelease())
                      .toFuture()
-                     .thenApplyAsync(iceAdapterJar -> {
+                     .thenApplyAsync(artifactPath -> {
                        Path workDirectory = Path.of(System.getProperty("nativeDir", "lib")).toAbsolutePath();
 
                        int adapterPort;
@@ -155,26 +167,45 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
                          throw new CompletionException("Unable to find open port for ICE and GPG", exception);
                        }
 
-                       launchIceAdapterProcess(iceAdapterJar, workDirectory, adapterPort, gpgPort, gameId, forceRelay);
+                       Process process = launchIceAdapterProcess(effectiveType, artifactPath, workDirectory,
+                                                                 adapterPort, gpgPort, gameId, forceRelay);
 
-                       initializeIceAdapterConnection(adapterPort);
+                       initializeIceAdapterConnection(process, adapterPort);
 
                        return gpgPort;
                      });
   }
 
-  /**
-   * Builds the command and starts the ICE adapter process. If this launch records the AOT cache but the process cannot
-   * be started, the recording is abandoned so that a later launch records it again. Once the process has started, its
-   * exit completes the recording instead.
-   */
   @VisibleForTesting
   void launchIceAdapterProcess(Path iceAdapterJar, Path workDirectory, int adapterPort, int gpgPort, int gameId,
                                boolean forceRelay) {
-    AotMode aotMode = selectAotMode(iceAdapterJar);
+    launchIceAdapterProcess(IceAdapterType.JAVA, iceAdapterJar, workDirectory, adapterPort, gpgPort, gameId, forceRelay);
+  }
+
+  /**
+   * Builds the command and starts the ICE adapter process. For {@link IceAdapterType#JAVA}, if this launch records the
+   * AOT cache but the process cannot be started, the recording is abandoned so that a later launch records it again.
+   * Once the process has started, its exit completes the recording instead.
+   */
+  @VisibleForTesting
+  Process launchIceAdapterProcess(IceAdapterType type, Path artifactPath, Path workDirectory, int adapterPort,
+                                  int gpgPort, int gameId, boolean forceRelay) {
+    if (type == IceAdapterType.JUICE) {
+      Process process;
+      try {
+        List<String> cmd = buildJuiceCommand(artifactPath, adapterPort, gpgPort, gameId, forceRelay);
+        process = createIceAdapterProcessBuilder(workDirectory, cmd).start();
+      } catch (IOException | RuntimeException e) {
+        throw e instanceof CompletionException completionException ? completionException : new CompletionException(e);
+      }
+      handleIceAdapterProcess(process);
+      return process;
+    }
+
+    AotMode aotMode = selectAotMode(artifactPath);
     Process process;
     try {
-      List<String> cmd = buildCommand(iceAdapterJar, aotMode.jvmOption(), adapterPort, gpgPort, gameId, forceRelay);
+      List<String> cmd = buildCommand(artifactPath, aotMode.jvmOption(), adapterPort, gpgPort, gameId, forceRelay);
       process = createIceAdapterProcessBuilder(workDirectory, cmd).start();
     } catch (IOException | RuntimeException e) {
       abandonAotTraining(aotMode);
@@ -187,6 +218,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
                  finished -> completeAotTraining(finished.exitValue(), aotMode.trainingOutput(), aotMode.aotCache()));
     }
     handleIceAdapterProcess(process);
+    return process;
   }
 
   /** Releases the recording of a launch that never started, deleting anything already written for it. */
@@ -306,12 +338,22 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
   @VisibleForTesting
   void initializeIceAdapterConnection(int adapterPort) {
+    initializeIceAdapterConnection(null, adapterPort);
+  }
+
+  @VisibleForTesting
+  void initializeIceAdapterConnection(Process process, int adapterPort) {
     for (int attempt = 0; attempt < CONNECTION_ATTEMPTS; attempt++) {
+      if (process != null && !process.isAlive()) {
+        throw new CompletionException(new IllegalStateException(
+            "ICE adapter process terminated prematurely with exit code " + process.exitValue()));
+      }
+
       try {
-        peer = JsonRpcPeer.connect("localhost", adapterPort, iceAdapterCallbacksFactory.getObject());
+        peer = JsonRpcPeer.connect("127.0.0.1", adapterPort, iceAdapterCallbacksFactory.getObject());
 
         setLobbyInitMode();
-        break;
+        return;
       } catch (IOException e) {
         log.warn("Could not connect to ICE adapter (attempt {}/{})", attempt + 1, CONNECTION_ATTEMPTS);
       }
@@ -320,9 +362,38 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
       try {
         Thread.sleep(CONNECTION_ATTEMPT_DELAY_MILLIS);
       } catch (InterruptedException e) {
-        log.warn("Error while waiting for ice adapter", e);
+        Thread.currentThread().interrupt();
+        throw new CompletionException("Interrupted while waiting for ICE adapter", e);
       }
     }
+
+    throw new CompletionException(new IllegalStateException(
+        "Could not connect to ICE adapter on port " + adapterPort + " after " + CONNECTION_ATTEMPTS + " attempts"));
+  }
+
+  @VisibleForTesting
+  List<String> buildJuiceCommand(Path binaryPath, int adapterPort, int gpgPort, int gameId, boolean forceRelay)
+      throws IOException {
+    PlayerInfo currentPlayer = playerService.getCurrentPlayer();
+    Path logFile = loggingService.getNewJuiceIceAdapterLogFile(gameId);
+
+    List<String> cmd = new ArrayList<>();
+    cmd.add(binaryPath.toAbsolutePath().toString());
+    cmd.addAll(List.of(
+        "--id", String.valueOf(currentPlayer.getId()),
+        "--login", currentPlayer.getUsername(),
+        "--game-id", String.valueOf(gameId),
+        "--rpc-port", String.valueOf(adapterPort),
+        "--gpgnet-port", String.valueOf(gpgPort),
+        "--log-file", logFile.toAbsolutePath().toString()
+    ));
+
+    if (forceRelay) {
+      cmd.add("--force-relay");
+      log.debug("Forcing juice ice adapter relay connection");
+    }
+
+    return cmd;
   }
 
   @VisibleForTesting
