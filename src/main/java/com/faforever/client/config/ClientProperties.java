@@ -33,6 +33,7 @@ public class ClientProperties {
   private FAFDebugger fafDebugger = new FAFDebugger();
   private MapGenerator mapGenerator = new MapGenerator();
   private IceAdapter iceAdapter = new IceAdapter();
+  private JuiceIceAdapter juiceIceAdapter = new JuiceIceAdapter();
   private Website website = new Website();
   private Discord discord = new Discord();
   private Statping statping = new Statping();
@@ -188,6 +189,18 @@ public class ClientProperties {
   public static class IceAdapter {
     /** URL formats to download the ICE adapter from, tried in order until one succeeds. */
     private List<String> downloadUrlFormats = new ArrayList<>();
+    private String repoAndOwnerName;
+    private String queryLatestVersionUrl;
+    /** Lists all releases including pre-releases, used when the user opted into ICE adapter pre-releases. */
+    private String queryReleasesUrl;
+  }
+
+  @Data
+  public static class JuiceIceAdapter {
+    /** URL formats to download the Windows juice-ice-adapter binary from, tried in order until one succeeds. */
+    private List<String> windowsDownloadUrlFormats = new ArrayList<>();
+    /** URL formats to download the Linux juice-ice-adapter binary from, tried in order until one succeeds. */
+    private List<String> linuxDownloadUrlFormats = new ArrayList<>();
     private String repoAndOwnerName;
     private String queryLatestVersionUrl;
     /** Lists all releases including pre-releases, used when the user opted into ICE adapter pre-releases. */

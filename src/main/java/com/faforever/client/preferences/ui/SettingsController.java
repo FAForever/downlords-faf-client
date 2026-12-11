@@ -22,10 +22,14 @@ import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
 import com.faforever.client.notification.Severity;
 import com.faforever.client.notification.TransientNotification;
+import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsPosix;
+import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.ChatPrefs;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.DateInfo;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.preferences.LocalizationPrefs;
 import com.faforever.client.preferences.NotificationPrefs;
 import com.faforever.client.preferences.Preferences;
@@ -48,6 +52,7 @@ import com.google.common.annotations.VisibleForTesting;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.beans.WeakInvalidationListener;
+import javafx.beans.binding.Bindings;
 import javafx.beans.value.ChangeListener;
 import javafx.beans.value.WeakChangeListener;
 import javafx.collections.FXCollections;
@@ -112,6 +117,7 @@ public class SettingsController extends NodeController<Node> {
   private final ObjectFactory<DownloadFAFDebuggerTask> downloadFAFDebuggerTaskFactory;
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
   private final GamePathHandler gamePathHandler;
+  private final OperatingSystem operatingSystem;
 
   public TextField executableDecoratorField;
   public TextField executionDirectoryField;
@@ -129,6 +135,7 @@ public class SettingsController extends NodeController<Node> {
   public CheckBox allowIpv6Toggle;
   public CheckBox showIceAdapterDebugWindowToggle;
   public CheckBox useIceAdapterPreReleaseToggle;
+  public ComboBox<IceAdapterType> iceAdapterTypeComboBox;
   public TextField maxMessagesTextField;
   public CheckBox imagePreviewToggle;
   public CheckBox enableNotificationsToggle;
@@ -319,6 +326,9 @@ public class SettingsController extends NodeController<Node> {
     allowIpv6Toggle.selectedProperty().bindBidirectional(forgedAlliancePrefs.allowIpv6Property());
     showIceAdapterDebugWindowToggle.selectedProperty()
         .bindBidirectional(forgedAlliancePrefs.showIceAdapterDebugWindow());
+    showIceAdapterDebugWindowToggle.disableProperty()
+        .bind(Bindings.equal(IceAdapterType.JUICE, forgedAlliancePrefs.iceAdapterTypeProperty()));
+    initIceAdapterTypeSelection(forgedAlliancePrefs);
     useIceAdapterPreReleaseToggle.selectedProperty()
                                  .bindBidirectional(forgedAlliancePrefs.useIceAdapterPreReleaseProperty());
     forceAffinityToggle.selectedProperty()
@@ -471,6 +481,32 @@ public class SettingsController extends NodeController<Node> {
     unitDatabaseComboBox.getSelectionModel()
         .selectedItemProperty()
         .addListener((SimpleChangeListener<UnitDataBaseType>) preferences::setUnitDataBaseType);
+  }
+
+  private void initIceAdapterTypeSelection(ForgedAlliancePrefs forgedAlliancePrefs) {
+    boolean juiceSupported = operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
+    iceAdapterTypeComboBox.setButtonCell(new StringListCell<>(type -> i18n.get(type.getI18nKey()), fxApplicationThreadExecutor));
+    iceAdapterTypeComboBox.setCellFactory(param -> new StringListCell<>(type -> i18n.get(type.getI18nKey()), fxApplicationThreadExecutor));
+    iceAdapterTypeComboBox.setItems(FXCollections.observableArrayList(
+        juiceSupported ? List.of(IceAdapterType.values()) : List.of(IceAdapterType.JAVA)));
+    iceAdapterTypeComboBox.setDisable(!juiceSupported);
+    iceAdapterTypeComboBox.setFocusTraversable(true);
+
+    IceAdapterType initialType = juiceSupported
+        ? Objects.requireNonNullElse(forgedAlliancePrefs.getIceAdapterType(), IceAdapterType.JAVA)
+        : IceAdapterType.JAVA;
+    iceAdapterTypeComboBox.getSelectionModel().select(initialType);
+    JavaFxUtil.addListener(forgedAlliancePrefs.iceAdapterTypeProperty(),
+                           (observable, oldValue, newValue) -> iceAdapterTypeComboBox.getSelectionModel()
+                               .select(juiceSupported && newValue != null ? newValue : IceAdapterType.JAVA));
+
+    iceAdapterTypeComboBox.getSelectionModel()
+        .selectedItemProperty()
+        .addListener((SimpleChangeListener<IceAdapterType>) selected -> {
+          if (selected != null) {
+            forgedAlliancePrefs.setIceAdapterType(selected);
+          }
+        });
   }
 
   private void configureTimeSetting() {

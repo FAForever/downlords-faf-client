@@ -851,6 +851,31 @@
                                         <GridPane styleClass="setting-container">
                                             <columnConstraints>
                                                 <ColumnConstraints hgrow="ALWAYS" minWidth="10.0"/>
+                                                <ColumnConstraints hgrow="SOMETIMES" minWidth="10.0"/>
+                                            </columnConstraints>
+                                            <rowConstraints>
+                                                <RowConstraints minHeight="10.0" valignment="TOP" vgrow="SOMETIMES"/>
+                                                <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
+                                            </rowConstraints>
+                                            <children>
+                                                <Label contentDisplay="RIGHT" maxWidth="1.7976931348623157E308"
+                                                       styleClass="setting-title"
+                                                       text="%settings.fa.iceAdapterType">
+                                                    <graphic>
+                                                        <Label styleClass="button-mini-label"
+                                                               text="%settings.experimental"/>
+                                                    </graphic>
+                                                </Label>
+                                                <ComboBox fx:id="iceAdapterTypeComboBox" minHeight="-Infinity"
+                                                          minWidth="-Infinity" GridPane.columnIndex="1"/>
+                                                <Label styleClass="setting-description"
+                                                       text="%settings.fa.iceAdapterType.description"
+                                                       GridPane.columnSpan="2147483647" GridPane.rowIndex="1"/>
+                                            </children>
+                                        </GridPane>
+                                        <GridPane styleClass="setting-container">
+                                            <columnConstraints>
+                                                <ColumnConstraints hgrow="ALWAYS" minWidth="10.0"/>
                                                 <ColumnConstraints minWidth="10.0"/>
                                             </columnConstraints>
                                             <rowConstraints>

@@ -13,6 +13,8 @@ import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.mapstruct.MapperSetup;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
+import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.ChatPrefs;
 import com.faforever.client.preferences.LanguageChannel;
 import com.faforever.client.preferences.Preferences;
@@ -112,6 +114,8 @@ public class SettingsControllerTest extends PlatformTest {
   private ObjectFactory<DownloadFAFDebuggerTask> downloadFAFDebuggerTaskFactory;
   @Mock
   private GamePathHandler gamePathHandler;
+  @Spy
+  private OperatingSystem operatingSystem = new OsWindows();
   @Spy
   private IceServerMapper iceServerMapper = Mappers.getMapper(IceServerMapper.class);
   @Spy

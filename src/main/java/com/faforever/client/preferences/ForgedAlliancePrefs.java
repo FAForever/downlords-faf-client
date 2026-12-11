@@ -38,6 +38,7 @@ public class ForgedAlliancePrefs {
   private final BooleanProperty runFAWithDebugger = new SimpleBooleanProperty(false);
   private final BooleanProperty showIceAdapterDebugWindow = new SimpleBooleanProperty(false);
   private final BooleanProperty useIceAdapterPreRelease = new SimpleBooleanProperty(false);
+  private final ObjectProperty<IceAdapterType> iceAdapterType = new SimpleObjectProperty<>(IceAdapterType.JAVA);
   private final BooleanProperty relativeGamePaths = new SimpleBooleanProperty(false);
   private final ObservableSet<String> preferredCoturnIds = FXCollections.observableSet();
   /**
@@ -183,6 +184,18 @@ public class ForgedAlliancePrefs {
 
   public BooleanProperty useIceAdapterPreReleaseProperty() {
     return useIceAdapterPreRelease;
+  }
+
+  public IceAdapterType getIceAdapterType() {
+    return iceAdapterType.get();
+  }
+
+  public void setIceAdapterType(IceAdapterType iceAdapterType) {
+    this.iceAdapterType.set(iceAdapterType);
+  }
+
+  public ObjectProperty<IceAdapterType> iceAdapterTypeProperty() {
+    return iceAdapterType;
   }
 
   public ObservableSet<String> getPreferredCoturnIds() {

@@ -7,6 +7,7 @@ import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.fa.GameFullNotifier;
 import com.faforever.client.game.GameService;
+import com.faforever.client.logging.LoggingService;
 import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.mapstruct.MapperSetup;
 import com.faforever.client.os.OperatingSystem;
@@ -75,6 +76,8 @@ public class IceAdapterImplTest extends ServiceTest {
   private ObjectFactory<IceAdapterCallbacks> iceAdapterCallbacksFactory;
   @Mock
   private IceService iceService;
+  @Mock
+  private LoggingService loggingService;
   @Spy
   private Preferences preferences;
 
@@ -368,6 +371,39 @@ public class IceAdapterImplTest extends ServiceTest {
     assertEquals(coturnServer.getUsername(), iceMap.get("username"));
     assertEquals(coturnServer.getCredential(), iceMap.get("credential"));
     assertEquals(List.of("turn://test.coturn.com?transport=tcp"), iceMap.get("urls"));
+  }
+
+  @Test
+  public void testBuildJuiceCommand() throws Exception {
+    PlayerInfo player = PlayerInfoBuilder.create().defaultValues().id(42).username("Commander").get();
+    when(playerService.getCurrentPlayer()).thenReturn(player);
+    Path logFile = Path.of("logs/iceAdapterLogs/juice-ice-adapter-9001.log").toAbsolutePath();
+    when(loggingService.getNewJuiceIceAdapterLogFile(9001)).thenReturn(logFile);
+
+    Path binaryPath = Path.of("ice_adapter/juice-ice-adapter-v0.2.0-windows.exe");
+    List<String> cmd = instance.buildJuiceCommand(binaryPath, 50001, 50002, 9001, true);
+
+    assertEquals(List.of(
+        binaryPath.toAbsolutePath().toString(),
+        "--id", "42",
+        "--login", "Commander",
+        "--game-id", "9001",
+        "--rpc-port", "50001",
+        "--gpgnet-port", "50002",
+        "--log-file", logFile.toString(),
+        "--force-relay"
+    ), cmd);
+  }
+
+  @Test
+  public void testInitializeIceAdapterConnectionFailsFastWhenProcessDies() {
+    Process deadProcess = org.mockito.Mockito.mock(Process.class);
+    when(deadProcess.isAlive()).thenReturn(false);
+    when(deadProcess.exitValue()).thenReturn(1);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        java.util.concurrent.CompletionException.class,
+        () -> instance.initializeIceAdapterConnection(deadProcess, 59999));
   }
 
 }
