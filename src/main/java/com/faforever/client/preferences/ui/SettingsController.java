@@ -326,8 +326,12 @@ public class SettingsController extends NodeController<Node> {
     allowIpv6Toggle.selectedProperty().bindBidirectional(forgedAlliancePrefs.allowIpv6Property());
     showIceAdapterDebugWindowToggle.selectedProperty()
         .bindBidirectional(forgedAlliancePrefs.showIceAdapterDebugWindow());
-    showIceAdapterDebugWindowToggle.disableProperty()
-        .bind(Bindings.equal(IceAdapterType.JUICE, forgedAlliancePrefs.iceAdapterTypeProperty()));
+    if (isJuiceSupported()) {
+      showIceAdapterDebugWindowToggle.disableProperty()
+          .bind(Bindings.equal(IceAdapterType.JUICE, forgedAlliancePrefs.iceAdapterTypeProperty()));
+    } else {
+      showIceAdapterDebugWindowToggle.setDisable(false);
+    }
     initIceAdapterTypeSelection(forgedAlliancePrefs);
     useIceAdapterPreReleaseToggle.selectedProperty()
                                  .bindBidirectional(forgedAlliancePrefs.useIceAdapterPreReleaseProperty());
@@ -483,8 +487,12 @@ public class SettingsController extends NodeController<Node> {
         .addListener((SimpleChangeListener<UnitDataBaseType>) preferences::setUnitDataBaseType);
   }
 
+  private boolean isJuiceSupported() {
+    return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
+  }
+
   private void initIceAdapterTypeSelection(ForgedAlliancePrefs forgedAlliancePrefs) {
-    boolean juiceSupported = operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
+    boolean juiceSupported = isJuiceSupported();
     iceAdapterTypeComboBox.setButtonCell(new StringListCell<>(type -> i18n.get(type.getI18nKey()), fxApplicationThreadExecutor));
     iceAdapterTypeComboBox.setCellFactory(param -> new StringListCell<>(type -> i18n.get(type.getI18nKey()), fxApplicationThreadExecutor));
     iceAdapterTypeComboBox.setItems(FXCollections.observableArrayList(

@@ -258,7 +258,7 @@ public class IceService {
     if (Files.exists(artifactPath)) {
       log.info("Found ICE adapter version: {}", version);
       if (markExecutable && !Files.isExecutable(artifactPath) && !artifactPath.toFile().setExecutable(true, false)) {
-        log.warn("Could not mark ICE adapter `{}` as executable", artifactPath);
+        return Mono.error(new IOException("Could not mark ICE adapter `" + artifactPath + "` as executable"));
       }
       return Mono.empty();
     }

@@ -26,6 +26,7 @@ import reactor.test.StepVerifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -71,6 +72,10 @@ public class IceServiceTest extends ServiceTest {
                         String.format("http://localhost:%s/juice/releases/latest", mockGitHub.getPort()));
     clientProperties.getJuiceIceAdapter()
                     .setQueryReleasesUrl(String.format("http://localhost:%s/juice/releases", mockGitHub.getPort()));
+    clientProperties.getJuiceIceAdapter()
+                    .setWindowsDownloadUrlFormats(List.of("https://example.com/juice-%1$s-windows.exe"));
+    clientProperties.getJuiceIceAdapter()
+                    .setLinuxDownloadUrlFormats(List.of("https://example.com/juice-%1$s-linux"));
 
     dataPrefs = new DataPrefs();
     dataPrefs.setBaseDataDirectory(tempDirectory);

@@ -81,8 +81,8 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
       URL url = URI.create(String.format(downloadUrlFormat, version)).toURL();
       try {
         downloadTo(url);
-        if (executable && !targetFile.toFile().setExecutable(true, false)) {
-          log.warn("Could not mark ICE adapter `{}` as executable", targetFile);
+        if (executable && !Files.isExecutable(targetFile) && !targetFile.toFile().setExecutable(true, false)) {
+          throw new IOException("Could not mark ICE adapter `" + targetFile + "` as executable");
         }
         return null;
       } catch (IOException e) {
