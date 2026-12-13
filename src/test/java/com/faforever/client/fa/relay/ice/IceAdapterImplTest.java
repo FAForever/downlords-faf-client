@@ -386,8 +386,8 @@ public class IceAdapterImplTest extends ServiceTest {
     assertEquals(List.of(
         binaryPath.toAbsolutePath().toString(),
         "--user-id", "42",
-        "--user-name", "Commander",
         "--game-id", "9001",
+        "--user-name", "Commander",
         "--rpc-port", "50001",
         "--gpgnet-port", "50002",
         "--log-file", logFile.toString(),

@@ -377,19 +377,9 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
     List<String> cmd = new ArrayList<>();
     cmd.add(binaryPath.toAbsolutePath().toString());
-    cmd.addAll(List.of(
-        "--user-id", String.valueOf(currentPlayer.getId()),
-        "--user-name", currentPlayer.getUsername(),
-        "--game-id", String.valueOf(gameId),
-        "--rpc-port", String.valueOf(adapterPort),
-        "--gpgnet-port", String.valueOf(gpgPort),
-        "--log-file", logFile.toAbsolutePath().toString()
-    ));
-
-    if (forceRelay) {
-      cmd.add("--force-turn-relay");
-      log.debug("Forcing juice ice adapter relay connection");
-    }
+    addCommonIceArguments(cmd, currentPlayer, adapterPort, gpgPort, gameId);
+    cmd.addAll(List.of("--log-file", logFile.toAbsolutePath().toString()));
+    addForceRelayArgument(cmd, IceAdapterType.JUICE, forceRelay);
 
     return cmd;
   }
@@ -414,20 +404,14 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
       cmd.add(aotOption);
     }
 
-    List<String> standardIceOptions = List.of("-cp", classpath, ICE_ADAPTER_MAIN_CLASS,
-        "--user-id", String.valueOf(currentPlayer.getId()),
-        "--game-id", String.valueOf(gameId),
-        "--user-name", currentPlayer.getUsername(),
-        "--rpc-port", String.valueOf(adapterPort), "--gpgnet-port", String.valueOf(gpgPort), "--access-token",
-        tokenRetriever.getRefreshedTokenValue().block(), "--api-root",
-        clientProperties.getApi().getBaseUrl() + "/ice");
+    cmd.addAll(List.of("-cp", classpath, ICE_ADAPTER_MAIN_CLASS));
+    addCommonIceArguments(cmd, currentPlayer, adapterPort, gpgPort, gameId);
+    cmd.addAll(List.of(
+        "--access-token", tokenRetriever.getRefreshedTokenValue().block(),
+        "--api-root", clientProperties.getApi().getBaseUrl() + "/ice"
+    ));
 
-    cmd.addAll(standardIceOptions);
-
-    if (forceRelay) {
-      cmd.add("--force-turn-relay");
-      log.debug("Forcing ice adapter relay connection");
-    }
+    addForceRelayArgument(cmd, IceAdapterType.JAVA, forceRelay);
 
     if (forgedAlliancePrefs.isShowIceAdapterDebugWindow()) {
       cmd.add("--debug-window");
@@ -435,6 +419,24 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     }
 
     return cmd;
+  }
+
+  private void addCommonIceArguments(List<String> cmd, PlayerInfo currentPlayer, int adapterPort, int gpgPort,
+                                     int gameId) {
+    cmd.addAll(List.of(
+        "--user-id", String.valueOf(currentPlayer.getId()),
+        "--game-id", String.valueOf(gameId),
+        "--user-name", currentPlayer.getUsername(),
+        "--rpc-port", String.valueOf(adapterPort),
+        "--gpgnet-port", String.valueOf(gpgPort)
+    ));
+  }
+
+  private void addForceRelayArgument(List<String> cmd, IceAdapterType type, boolean forceRelay) {
+    if (forceRelay) {
+      cmd.add("--force-turn-relay");
+      log.debug("Forcing {} ICE adapter relay connection", type);
+    }
   }
 
   private String getJavaFXClassPathJars() {

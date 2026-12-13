@@ -14,6 +14,7 @@ import com.faforever.client.mapstruct.MapperSetup;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
 import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsMac;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.ChatPrefs;
 import com.faforever.client.preferences.IceAdapterType;
@@ -46,6 +47,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.springframework.beans.factory.ObjectFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testfx.util.WaitForAsyncUtils;
 import reactor.core.publisher.Flux;
 
@@ -335,6 +337,18 @@ public class SettingsControllerTest extends PlatformTest {
     assertTrue(instance.showIceAdapterDebugWindowToggle.isDisabled());
 
     preferences.getForgedAlliance().setIceAdapterType(IceAdapterType.JAVA);
+    assertFalse(instance.showIceAdapterDebugWindowToggle.isDisabled());
+  }
+
+  @Test
+  void testIceAdapterTypeFallsBackToJavaAndKeepsDebugToggleEnabledOnMac() throws Exception {
+    preferences.getForgedAlliance().setIceAdapterType(IceAdapterType.JUICE);
+    ReflectionTestUtils.setField(instance, "operatingSystem", new OsMac());
+    loadFxml("theme/settings/settings.fxml", param -> instance);
+
+    assertEquals(List.of(IceAdapterType.JAVA), instance.iceAdapterTypeComboBox.getItems());
+    assertEquals(IceAdapterType.JAVA, instance.iceAdapterTypeComboBox.getSelectionModel().getSelectedItem());
+    assertTrue(instance.iceAdapterTypeComboBox.isDisabled());
     assertFalse(instance.showIceAdapterDebugWindowToggle.isDisabled());
   }
 }
