@@ -143,9 +143,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   @Override
   public CompletableFuture<Integer> start(int gameId, boolean forceRelay) {
     IceAdapterType requestedType = Objects.requireNonNullElse(forgedAlliancePrefs.getIceAdapterType(), IceAdapterType.JAVA);
-    IceAdapterType effectiveType = requestedType == IceAdapterType.JUICE && iceService.isJuiceSupported()
-        ? IceAdapterType.JUICE
-        : IceAdapterType.JAVA;
+    IceAdapterType effectiveType = iceService.getEffectiveIceAdapterType(requestedType);
     if (requestedType == IceAdapterType.JUICE && effectiveType != IceAdapterType.JUICE) {
       log.warn("Juice ICE adapter is not supported on this OS, falling back to Java ICE adapter");
     }
@@ -380,8 +378,8 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     List<String> cmd = new ArrayList<>();
     cmd.add(binaryPath.toAbsolutePath().toString());
     cmd.addAll(List.of(
-        "--id", String.valueOf(currentPlayer.getId()),
-        "--login", currentPlayer.getUsername(),
+        "--user-id", String.valueOf(currentPlayer.getId()),
+        "--user-name", currentPlayer.getUsername(),
         "--game-id", String.valueOf(gameId),
         "--rpc-port", String.valueOf(adapterPort),
         "--gpgnet-port", String.valueOf(gpgPort),
@@ -389,7 +387,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     ));
 
     if (forceRelay) {
-      cmd.add("--force-relay");
+      cmd.add("--force-turn-relay");
       log.debug("Forcing juice ice adapter relay connection");
     }
 

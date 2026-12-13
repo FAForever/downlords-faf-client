@@ -58,8 +58,48 @@ public class IceService {
   private final WebClient defaultWebClient;
   private final ObjectFactory<DownloadIceAdapterTask> downloadIceAdapterTaskFactory;
 
+  private record IceAdapterArtifactConfig(
+      String latestVersionUrl,
+      String releasesUrl,
+      List<String> downloadUrlFormats,
+      String filenameFormat,
+      Pattern filenamePattern,
+      boolean requiresExecutable
+  ) {}
+
   public boolean isJuiceSupported() {
     return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
+  }
+
+  public IceAdapterType getEffectiveIceAdapterType(IceAdapterType requestedType) {
+    return requestedType == IceAdapterType.JUICE && isJuiceSupported()
+        ? IceAdapterType.JUICE
+        : IceAdapterType.JAVA;
+  }
+
+  private IceAdapterArtifactConfig getArtifactConfig(IceAdapterType type) {
+    return switch (type) {
+      case JAVA -> new IceAdapterArtifactConfig(
+          clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
+          clientProperties.getIceAdapter().getQueryReleasesUrl(),
+          clientProperties.getIceAdapter().getDownloadUrlFormats(),
+          ICE_ADAPTER_JAR_FILENAME_FORMAT,
+          ICE_ADAPTER_JAR_FILENAME_PATTERN,
+          false
+      );
+      case JUICE -> {
+        boolean posix = operatingSystem instanceof OsPosix;
+        ClientProperties.JuiceIceAdapter juiceProperties = clientProperties.getJuiceIceAdapter();
+        yield new IceAdapterArtifactConfig(
+            juiceProperties.getQueryLatestVersionUrl(),
+            juiceProperties.getQueryReleasesUrl(),
+            posix ? juiceProperties.getLinuxDownloadUrlFormats() : juiceProperties.getWindowsDownloadUrlFormats(),
+            posix ? JUICE_LINUX_FILENAME_FORMAT : JUICE_WINDOWS_FILENAME_FORMAT,
+            posix ? JUICE_LINUX_FILENAME_PATTERN : JUICE_WINDOWS_FILENAME_PATTERN,
+            posix
+        );
+      }
+    };
   }
 
   /**
@@ -72,20 +112,12 @@ public class IceService {
    */
   @Cacheable(value = CacheNames.ICE_ADAPTER, sync = true)
   public Mono<Path> getNewestIceAdapter(IceAdapterType type, boolean usePreRelease) {
-    IceAdapterType effectiveType = type == IceAdapterType.JUICE && isJuiceSupported()
-        ? IceAdapterType.JUICE
-        : IceAdapterType.JAVA;
-
-    String latestUrl = effectiveType == IceAdapterType.JUICE
-        ? clientProperties.getJuiceIceAdapter().getQueryLatestVersionUrl()
-        : clientProperties.getIceAdapter().getQueryLatestVersionUrl();
-    String releasesUrl = effectiveType == IceAdapterType.JUICE
-        ? clientProperties.getJuiceIceAdapter().getQueryReleasesUrl()
-        : clientProperties.getIceAdapter().getQueryReleasesUrl();
+    IceAdapterType effectiveType = getEffectiveIceAdapterType(type);
+    IceAdapterArtifactConfig config = getArtifactConfig(effectiveType);
 
     Mono<String> latestVersion = usePreRelease
-        ? queryLatestVersionIncludingPreReleases(releasesUrl)
-        : queryLatestVersion(latestUrl);
+        ? queryLatestVersionIncludingPreReleases(config.releasesUrl())
+        : queryLatestVersion(config.latestVersionUrl());
 
     return latestVersion.flatMap(version -> {
       Path artifactPath = getIceAdapterPath(effectiveType, version);
@@ -148,8 +180,9 @@ public class IceService {
       return Optional.empty();
     }
 
-    Pattern pattern = getFilenamePattern(type);
-    boolean requireExecutable = type == IceAdapterType.JUICE && operatingSystem instanceof OsPosix;
+    IceAdapterArtifactConfig config = getArtifactConfig(type);
+    Pattern pattern = config.filenamePattern();
+    boolean requireExecutable = config.requiresExecutable();
     try (Stream<Path> files = Files.list(iceAdapterDirectory)) {
       return files.filter(Files::isRegularFile)
                   .filter(file -> !requireExecutable || Files.isExecutable(file))
@@ -159,13 +192,6 @@ public class IceService {
       log.warn("Could not list ICE adapter directory `{}`", iceAdapterDirectory, e);
       return Optional.empty();
     }
-  }
-
-  private Pattern getFilenamePattern(IceAdapterType type) {
-    if (type == IceAdapterType.JUICE) {
-      return operatingSystem instanceof OsPosix ? JUICE_LINUX_FILENAME_PATTERN : JUICE_WINDOWS_FILENAME_PATTERN;
-    }
-    return ICE_ADAPTER_JAR_FILENAME_PATTERN;
   }
 
   private static ComparableVersion getArtifactVersion(Path artifactPath, Pattern pattern) {
@@ -184,11 +210,7 @@ public class IceService {
 
   @VisibleForTesting
   Path getIceAdapterPath(IceAdapterType type, String version) {
-    String format = switch (type) {
-      case JAVA -> ICE_ADAPTER_JAR_FILENAME_FORMAT;
-      case JUICE -> operatingSystem instanceof OsPosix ? JUICE_LINUX_FILENAME_FORMAT : JUICE_WINDOWS_FILENAME_FORMAT;
-    };
-    return dataPrefs.getIceAdapterDirectory().resolve(String.format(format, version));
+    return dataPrefs.getIceAdapterDirectory().resolve(String.format(getArtifactConfig(type).filenameFormat(), version));
   }
 
   /**
@@ -254,7 +276,8 @@ public class IceService {
 
   @VisibleForTesting
   Mono<Void> downloadIceAdapterIfNecessary(IceAdapterType type, String version, Path artifactPath) {
-    boolean markExecutable = type == IceAdapterType.JUICE && operatingSystem instanceof OsPosix;
+    IceAdapterArtifactConfig config = getArtifactConfig(type);
+    boolean markExecutable = config.requiresExecutable();
     if (Files.exists(artifactPath)) {
       log.info("Found ICE adapter version: {}", version);
       if (markExecutable && !Files.isExecutable(artifactPath) && !artifactPath.toFile().setExecutable(true, false)) {
@@ -267,17 +290,8 @@ public class IceService {
     DownloadIceAdapterTask downloadIceAdapterTask = downloadIceAdapterTaskFactory.getObject();
     downloadIceAdapterTask.setVersion(version);
     downloadIceAdapterTask.setTargetFile(artifactPath);
-    downloadIceAdapterTask.setDownloadUrlFormats(getDownloadUrlFormats(type));
+    downloadIceAdapterTask.setDownloadUrlFormats(config.downloadUrlFormats());
     downloadIceAdapterTask.setExecutable(markExecutable);
     return taskService.submitTask(downloadIceAdapterTask).getMono();
-  }
-
-  private List<String> getDownloadUrlFormats(IceAdapterType type) {
-    if (type == IceAdapterType.JUICE) {
-      return operatingSystem instanceof OsPosix
-          ? clientProperties.getJuiceIceAdapter().getLinuxDownloadUrlFormats()
-          : clientProperties.getJuiceIceAdapter().getWindowsDownloadUrlFormats();
-    }
-    return clientProperties.getIceAdapter().getDownloadUrlFormats();
   }
 }

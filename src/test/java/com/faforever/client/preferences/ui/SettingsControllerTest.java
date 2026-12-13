@@ -16,6 +16,7 @@ import com.faforever.client.notification.PersistentNotification;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.ChatPrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.preferences.LanguageChannel;
 import com.faforever.client.preferences.Preferences;
 import com.faforever.client.preferences.PreferencesService;
@@ -324,5 +325,16 @@ public class SettingsControllerTest extends PlatformTest {
 
     preferences.getForgedAlliance().setForceAffinity(false);
     assertFalse(instance.forceAffinityToggle.isSelected());
+  }
+
+  @Test
+  void testIceAdapterTypeDisablesDebugToggleForJuice() {
+    assertFalse(instance.showIceAdapterDebugWindowToggle.isDisabled());
+
+    preferences.getForgedAlliance().setIceAdapterType(IceAdapterType.JUICE);
+    assertTrue(instance.showIceAdapterDebugWindowToggle.isDisabled());
+
+    preferences.getForgedAlliance().setIceAdapterType(IceAdapterType.JAVA);
+    assertFalse(instance.showIceAdapterDebugWindowToggle.isDisabled());
   }
 }
