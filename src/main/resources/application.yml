@@ -67,8 +67,10 @@ faf-client:
     queryLatestVersionUrl: https://api.github.com/repos/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/latest
     queryReleasesUrl: https://api.github.com/repos/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases
     windowsDownloadUrlFormats:
+      - https://downloads.faforever.com/juice-ice-adapter/juice-ice-adapter-%1$s-windows.exe
       - https://github.com/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/download/%1$s/juice-ice-adapter-%1$s-windows.exe
     linuxDownloadUrlFormats:
+      - https://downloads.faforever.com/juice-ice-adapter/juice-ice-adapter-%1$s-linux
       - https://github.com/${faf-client.juice-ice-adapter.repoAndOwnerName}/releases/download/%1$s/juice-ice-adapter-%1$s-linux
 
   faf-debugger:
