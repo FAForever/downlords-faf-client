@@ -30,6 +30,9 @@ import java.util.Objects;
 @Slf4j
 public class DownloadIceAdapterTask extends CompletableTask<Void> {
 
+  private static final int CONNECT_TIMEOUT_MS = 10_000;
+  private static final int READ_TIMEOUT_MS = 30_000;
+
   private final ClientProperties clientProperties;
   private final I18n i18n;
 
@@ -100,6 +103,8 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
   private void downloadTo(URL url) throws IOException {
     log.info("Downloading ICE adapter from `{}`", url);
     URLConnection urlConnection = url.openConnection();
+    urlConnection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    urlConnection.setReadTimeout(READ_TIMEOUT_MS);
     Path tempFile = Files.createTempFile(targetFile.getParent(), "ice-adapter", null);
 
     try (

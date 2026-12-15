@@ -142,13 +142,13 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
   @Override
   public CompletableFuture<Integer> start(int gameId, boolean forceRelay) {
-    IceAdapterType requestedType = Objects.requireNonNullElse(forgedAlliancePrefs.getIceAdapterType(), IceAdapterType.JAVA);
-    IceAdapterType effectiveType = iceService.getEffectiveIceAdapterType(requestedType);
+    IceAdapterType requestedType = forgedAlliancePrefs.getIceAdapterType();
+    IceAdapterType effectiveType = iceService.getEffectiveIceAdapterType();
     if (requestedType == IceAdapterType.JUICE && effectiveType != IceAdapterType.JUICE) {
       log.warn("Juice ICE adapter is not supported on this OS, falling back to Java ICE adapter");
     }
 
-    return iceService.getNewestIceAdapter(effectiveType, forgedAlliancePrefs.isUseIceAdapterPreRelease())
+    return iceService.getNewestIceAdapter(forgedAlliancePrefs.isUseIceAdapterPreRelease())
                      .toFuture()
                      .thenApplyAsync(artifactPath -> {
                        Path workDirectory = Path.of(System.getProperty("nativeDir", "lib")).toAbsolutePath();

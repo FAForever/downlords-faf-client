@@ -6,6 +6,7 @@ import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
+import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.update.GitHubRelease;
@@ -53,6 +54,7 @@ public class IceService {
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
+  private final ForgedAlliancePrefs forgedAlliancePrefs;
   private final OperatingSystem operatingSystem;
   private final TaskService taskService;
   private final WebClient defaultWebClient;
@@ -71,14 +73,14 @@ public class IceService {
     return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
   }
 
-  public IceAdapterType getEffectiveIceAdapterType(IceAdapterType requestedType) {
-    return requestedType == IceAdapterType.JUICE && isJuiceSupported()
+  public IceAdapterType getEffectiveIceAdapterType() {
+    return forgedAlliancePrefs.getIceAdapterType() == IceAdapterType.JUICE && isJuiceSupported()
         ? IceAdapterType.JUICE
         : IceAdapterType.JAVA;
   }
 
-  private IceAdapterArtifactConfig getArtifactConfig(IceAdapterType type) {
-    return switch (type) {
+  private IceAdapterArtifactConfig getArtifactConfig() {
+    return switch (getEffectiveIceAdapterType()) {
       case JAVA -> new IceAdapterArtifactConfig(
           clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
           clientProperties.getIceAdapter().getQueryReleasesUrl(),
@@ -103,34 +105,27 @@ public class IceService {
   }
 
   /**
-   * Resolves the artifact of the latest ICE adapter release for the given adapter type, downloading it if necessary.
-   * If the latest version cannot be determined or downloaded (e.g. GitHub is unreachable or rate limited), falls back
-   * to the newest locally available artifact.
+   * Resolves the artifact of the latest ICE adapter release for the configured adapter type, downloading it if
+   * necessary. If the latest version cannot be determined or downloaded (e.g. GitHub is unreachable or rate limited),
+   * falls back to the newest locally available artifact.
    *
-   * @param type which ICE adapter implementation to resolve
    * @param usePreRelease whether pre-releases should be considered when determining the latest version
    */
-  @Cacheable(value = CacheNames.ICE_ADAPTER, sync = true)
-  public Mono<Path> getNewestIceAdapter(IceAdapterType type, boolean usePreRelease) {
-    IceAdapterType effectiveType = getEffectiveIceAdapterType(type);
-    IceAdapterArtifactConfig config = getArtifactConfig(effectiveType);
+  @Cacheable(value = CacheNames.ICE_ADAPTER, key = "#root.target.effectiveIceAdapterType.name() + ':' + #usePreRelease", sync = true)
+  public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
+    IceAdapterArtifactConfig config = getArtifactConfig();
 
     Mono<String> latestVersion = usePreRelease
         ? queryLatestVersionIncludingPreReleases(config.releasesUrl())
         : queryLatestVersion(config.latestVersionUrl());
 
     return latestVersion.flatMap(version -> {
-      Path artifactPath = getIceAdapterPath(effectiveType, version);
-      return downloadIceAdapterIfNecessary(effectiveType, version, artifactPath).thenReturn(artifactPath);
-    }).onErrorResume(throwable -> findNewestLocalIceAdapter(effectiveType).map(artifactPath -> {
+      Path artifactPath = getIceAdapterPath(config, version);
+      return downloadIceAdapterIfNecessary(config, version, artifactPath).thenReturn(artifactPath);
+    }).onErrorResume(throwable -> findNewestLocalIceAdapter(config).map(artifactPath -> {
       log.warn("Could not get latest ICE adapter, falling back to `{}`", artifactPath, throwable);
       return Mono.just(artifactPath);
     }).orElseGet(() -> Mono.error(throwable)));
-  }
-
-  @Cacheable(value = CacheNames.ICE_ADAPTER, sync = true)
-  public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
-    return getNewestIceAdapter(IceAdapterType.JAVA, usePreRelease);
   }
 
   @VisibleForTesting
@@ -170,17 +165,15 @@ public class IceService {
 
   @VisibleForTesting
   Optional<Path> findNewestLocalIceAdapterJar() {
-    return findNewestLocalIceAdapter(IceAdapterType.JAVA);
+    return findNewestLocalIceAdapter(getArtifactConfig());
   }
 
-  @VisibleForTesting
-  Optional<Path> findNewestLocalIceAdapter(IceAdapterType type) {
+  private Optional<Path> findNewestLocalIceAdapter(IceAdapterArtifactConfig config) {
     Path iceAdapterDirectory = dataPrefs.getIceAdapterDirectory();
     if (!Files.isDirectory(iceAdapterDirectory)) {
       return Optional.empty();
     }
 
-    IceAdapterArtifactConfig config = getArtifactConfig(type);
     Pattern pattern = config.filenamePattern();
     boolean requireExecutable = config.requiresExecutable();
     try (Stream<Path> files = Files.list(iceAdapterDirectory)) {
@@ -205,12 +198,11 @@ public class IceService {
 
   @VisibleForTesting
   Path getIceAdapterJarPath(String version) {
-    return getIceAdapterPath(IceAdapterType.JAVA, version);
+    return dataPrefs.getIceAdapterDirectory().resolve(String.format(ICE_ADAPTER_JAR_FILENAME_FORMAT, version));
   }
 
-  @VisibleForTesting
-  Path getIceAdapterPath(IceAdapterType type, String version) {
-    return dataPrefs.getIceAdapterDirectory().resolve(String.format(getArtifactConfig(type).filenameFormat(), version));
+  private Path getIceAdapterPath(IceAdapterArtifactConfig config, String version) {
+    return dataPrefs.getIceAdapterDirectory().resolve(String.format(config.filenameFormat(), version));
   }
 
   /**
@@ -271,12 +263,10 @@ public class IceService {
 
   @VisibleForTesting
   Mono<Void> downloadIceAdapterIfNecessary(String version, Path iceAdapterJar) {
-    return downloadIceAdapterIfNecessary(IceAdapterType.JAVA, version, iceAdapterJar);
+    return downloadIceAdapterIfNecessary(getArtifactConfig(), version, iceAdapterJar);
   }
 
-  @VisibleForTesting
-  Mono<Void> downloadIceAdapterIfNecessary(IceAdapterType type, String version, Path artifactPath) {
-    IceAdapterArtifactConfig config = getArtifactConfig(type);
+  private Mono<Void> downloadIceAdapterIfNecessary(IceAdapterArtifactConfig config, String version, Path artifactPath) {
     boolean markExecutable = config.requiresExecutable();
     if (Files.exists(artifactPath)) {
       log.info("Found ICE adapter version: {}", version);
@@ -286,7 +276,7 @@ public class IceService {
       return Mono.empty();
     }
 
-    log.info("Downloading ICE adapter ({}) version: {}", type, version);
+    log.info("Downloading ICE adapter version: {}", version);
     DownloadIceAdapterTask downloadIceAdapterTask = downloadIceAdapterTaskFactory.getObject();
     downloadIceAdapterTask.setVersion(version);
     downloadIceAdapterTask.setTargetFile(artifactPath);

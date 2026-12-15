@@ -1,11 +1,13 @@
 package com.faforever.client.fa.relay.ice;
 
+import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsMac;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
+import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.task.TaskService;
 import com.faforever.client.test.ServiceTest;
@@ -18,6 +20,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.springframework.beans.factory.ObjectFactory;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.annotation.EnableCaching;
+import org.springframework.cache.concurrent.ConcurrentMapCache;
+import org.springframework.cache.support.SimpleCacheManager;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -54,6 +63,7 @@ public class IceServiceTest extends ServiceTest {
   private MockWebServer mockGitHub;
   private ClientProperties clientProperties;
   private DataPrefs dataPrefs;
+  private ForgedAlliancePrefs forgedAlliancePrefs;
   private IceService instance;
 
   @BeforeEach
@@ -80,8 +90,10 @@ public class IceServiceTest extends ServiceTest {
     dataPrefs = new DataPrefs();
     dataPrefs.setBaseDataDirectory(tempDirectory);
 
-    instance = new IceService(clientProperties, dataPrefs, new OsWindows(), taskService, WebClient.builder().build(),
-                              downloadIceAdapterTaskFactory);
+    forgedAlliancePrefs = new ForgedAlliancePrefs();
+
+    instance = new IceService(clientProperties, dataPrefs, forgedAlliancePrefs, new OsWindows(), taskService,
+                              WebClient.builder().build(), downloadIceAdapterTaskFactory);
   }
 
   @AfterEach
@@ -291,13 +303,14 @@ public class IceServiceTest extends ServiceTest {
 
   @Test
   public void testGetNewestJuiceIceAdapterWindows() throws Exception {
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.JUICE);
     prepareLatestReleaseResponse("v0.2.0");
     Path expectedBinary = dataPrefs.getIceAdapterDirectory().resolve("juice-ice-adapter-v0.2.0-windows.exe");
     when(downloadIceAdapterTaskFactory.getObject()).thenReturn(downloadIceAdapterTask);
     when(taskService.submitTask(downloadIceAdapterTask)).thenReturn(downloadIceAdapterTask);
     when(downloadIceAdapterTask.getMono()).thenReturn(Mono.empty());
 
-    StepVerifier.create(instance.getNewestIceAdapter(IceAdapterType.JUICE, false))
+    StepVerifier.create(instance.getNewestIceAdapter(false))
                 .expectNext(expectedBinary)
                 .verifyComplete();
 
@@ -309,7 +322,8 @@ public class IceServiceTest extends ServiceTest {
 
   @Test
   public void testGetNewestJuiceIceAdapterLinux() throws Exception {
-    IceService linuxService = new IceService(clientProperties, dataPrefs, new OsPosix(), taskService,
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.JUICE);
+    IceService linuxService = new IceService(clientProperties, dataPrefs, forgedAlliancePrefs, new OsPosix(), taskService,
                                              WebClient.builder().build(), downloadIceAdapterTaskFactory);
     prepareLatestReleaseResponse("v0.2.0");
     Path expectedBinary = dataPrefs.getIceAdapterDirectory().resolve("juice-ice-adapter-v0.2.0-linux");
@@ -317,7 +331,7 @@ public class IceServiceTest extends ServiceTest {
     when(taskService.submitTask(downloadIceAdapterTask)).thenReturn(downloadIceAdapterTask);
     when(downloadIceAdapterTask.getMono()).thenReturn(Mono.empty());
 
-    StepVerifier.create(linuxService.getNewestIceAdapter(IceAdapterType.JUICE, false))
+    StepVerifier.create(linuxService.getNewestIceAdapter(false))
                 .expectNext(expectedBinary)
                 .verifyComplete();
 
@@ -327,7 +341,8 @@ public class IceServiceTest extends ServiceTest {
 
   @Test
   public void testGetNewestJuiceIceAdapterFallsBackToJavaOnMac() throws Exception {
-    IceService macService = new IceService(clientProperties, dataPrefs, new OsMac(), taskService,
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.JUICE);
+    IceService macService = new IceService(clientProperties, dataPrefs, forgedAlliancePrefs, new OsMac(), taskService,
                                            WebClient.builder().build(), downloadIceAdapterTaskFactory);
     assertFalse(macService.isJuiceSupported());
     prepareLatestReleaseResponse("3.3.14");
@@ -335,8 +350,48 @@ public class IceServiceTest extends ServiceTest {
     Files.createDirectories(expectedJar.getParent());
     Files.createFile(expectedJar);
 
-    StepVerifier.create(macService.getNewestIceAdapter(IceAdapterType.JUICE, false))
+    StepVerifier.create(macService.getNewestIceAdapter(false))
                 .expectNext(expectedJar)
                 .verifyComplete();
+  }
+
+  @Test
+  public void testGetNewestIceAdapterCacheKeySeparatesAdapterTypes() throws Exception {
+    try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+      context.register(TestCacheConfig.class);
+      context.registerBean(IceService.class, () -> instance);
+      context.refresh();
+
+      IceService proxied = context.getBean(IceService.class);
+      Path javaJar = createLocalIceAdapterJar("3.3.14");
+      prepareLatestReleaseResponse("3.3.14");
+      StepVerifier.create(proxied.getNewestIceAdapter(false))
+                  .expectNext(javaJar)
+                  .verifyComplete();
+
+      forgedAlliancePrefs.setIceAdapterType(IceAdapterType.JUICE);
+      Path juiceBinary = dataPrefs.getIceAdapterDirectory().resolve("juice-ice-adapter-v0.2.0-windows.exe");
+      Files.createDirectories(juiceBinary.getParent());
+      Files.createFile(juiceBinary);
+      prepareLatestReleaseResponse("v0.2.0");
+
+      StepVerifier.create(proxied.getNewestIceAdapter(false))
+                  .expectNext(juiceBinary)
+                  .verifyComplete();
+
+      var cache = context.getBean(CacheManager.class).getCache(CacheNames.ICE_ADAPTER);
+      assertTrue(cache != null && cache.get("JAVA:false") != null && cache.get("JUICE:false") != null);
+    }
+  }
+
+  @Configuration
+  @EnableCaching
+  static class TestCacheConfig {
+    @Bean
+    CacheManager cacheManager() {
+      SimpleCacheManager manager = new SimpleCacheManager();
+      manager.setCaches(List.of(new ConcurrentMapCache(CacheNames.ICE_ADAPTER)));
+      return manager;
+    }
   }
 }
