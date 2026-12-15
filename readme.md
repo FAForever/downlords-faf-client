@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://faforever.com" rel="noopener" target="_blank"><img width="250" src="https://faforever.com/images/faf-logo.png" alt="FAF logo"></a>
+  <a href="https://faforever.com" rel="noopener" target="_blank"><img width="250" src="https://raw.githubusercontent.com/FAForever/website/develop/public/images/faf-logo.png" alt="FAF logo"></a>
 </p>
 
 
@@ -34,7 +34,7 @@ See [`scripts/mac/README.md`](scripts/mac/README.md) for the setup and launcher 
 | <img src="https://www.ej-technologies.com/images/product_banners/install4j_large.png" width="128">                                             | Thanks to [ej-technologies](https://www.ej-technologies.com) for their [open source license](https://www.ej-technologies.com/buy/install4j/openSource). We use Install4j to build installers. |
 | <img src="https://slack-files2.s3-us-west-2.amazonaws.com/avatars/2017-12-13/286651735269_a5ab3167acef52b0111e_512.png" width="128">           | Thanks to [bugsnag](https://www.bugsnag.com) for their [open source license](https://www.bugsnag.com/open-source/). We use bugsnag for our error reporting.                                   |
 |<img src="https://www.yourkit.com/images/yk_logo.svg" width="128">| Thanks to [YourKit](https://www.yourkit.com) for their open source license.|
-| <img src="https://cdn.cms-twdigitalassets.com/content/dam/about-twitter/en/brand-toolkit/brand-download-img-1.jpg.twimg.2560.jpg" width="128"> | Thanks to [Twemoji Twitter](https://twemoji.twitter.com/) for their open source license. We use and display emojis in the chats.                                                              |
+| <img src="https://raw.githubusercontent.com/jdecked/twemoji/main/assets/svg/1f600.svg" width="128"> | Thanks to [Twemoji](https://github.com/jdecked/twemoji) for their open source license. We use and display emojis in the chats.                                                              |
 
 
 ## Contribute
