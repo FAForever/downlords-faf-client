@@ -34,6 +34,7 @@ public class LoggingService implements InitializingBean {
 
   private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
   private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
+  private static final Pattern JUICE_ICE_ADAPTER_LOG_PATTERN = Pattern.compile("juice-ice-adapter-.*\\.log");
   private static final int NUMBER_GAME_LOGS_STORED = 10;
 
   private final PlayerService playerService;
@@ -75,12 +76,30 @@ public class LoggingService implements InitializingBean {
   public Path getNewGameLogFile(int gameUID) {return getNewLogFile(gameUID, GAME_LOG_PATTERN);}
   public Path getNewReplayLogFile(int gameUID) {return getNewLogFile(gameUID, REPLAY_LOG_PATTERN);}
 
+  public Path getNewJuiceIceAdapterLogFile(int gameId) throws IOException {
+    Path iceAdapterLogDir = operatingSystem.getLoggingDirectory().resolve("iceAdapterLogs");
+    Files.createDirectories(iceAdapterLogDir);
+    deleteOldLogs(iceAdapterLogDir, JUICE_ICE_ADAPTER_LOG_PATTERN, NUMBER_GAME_LOGS_STORED - 1);
+    return iceAdapterLogDir.resolve(String.format("juice-ice-adapter-%d.log", gameId));
+  }
+
   private Path getNewLogFile(int gameUID, Pattern logPattern) {
-    try (Stream<Path> listOfLogFiles = Files.list(operatingSystem.getLoggingDirectory())) {
+    deleteOldLogs(operatingSystem.getLoggingDirectory(), logPattern, NUMBER_GAME_LOGS_STORED - 1);
+    return operatingSystem.getLoggingDirectory()
+                          .resolve(
+                              String.format(logPattern == REPLAY_LOG_PATTERN ? "replay_%d_%d.log" : "game_%d_%d.log",
+                                            playerService.getCurrentPlayer().getId(), gameUID));
+  }
+
+  private void deleteOldLogs(Path directory, Pattern logPattern, int keepCount) {
+    if (!Files.isDirectory(directory)) {
+      return;
+    }
+    try (Stream<Path> listOfLogFiles = Files.list(directory)) {
       listOfLogFiles
           .filter(logPath -> logPattern.matcher(logPath.getFileName().toString()).matches())
           .sorted(Comparator.<Path>comparingLong(logPath -> logPath.toFile().lastModified()).reversed())
-          .skip(NUMBER_GAME_LOGS_STORED - 1)
+          .skip(keepCount)
           .forEach(logPath -> {
             try {
               Files.delete(logPath);
@@ -89,12 +108,8 @@ public class LoggingService implements InitializingBean {
             }
           });
     } catch (IOException e) {
-      log.error("Could not list log directory", e);
+      log.error("Could not list log directory `{}`", directory, e);
     }
-    return operatingSystem.getLoggingDirectory()
-                          .resolve(
-                              String.format(logPattern == REPLAY_LOG_PATTERN ? "replay_%d_%d.log" : "game_%d_%d.log",
-                                            playerService.getCurrentPlayer().getId(), gameUID));
   }
 
   public Optional<Path> getMostRecentGameLogFile() {

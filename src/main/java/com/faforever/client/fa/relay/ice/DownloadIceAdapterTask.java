@@ -30,6 +30,9 @@ import java.util.Objects;
 @Slf4j
 public class DownloadIceAdapterTask extends CompletableTask<Void> {
 
+  private static final int CONNECT_TIMEOUT_MS = 10_000;
+  private static final int READ_TIMEOUT_MS = 30_000;
+
   private final ClientProperties clientProperties;
   private final I18n i18n;
 
@@ -42,6 +45,15 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
   @Getter
   @VisibleForTesting
   private Path targetFile;
+
+  @Setter
+  @Getter
+  @VisibleForTesting
+  private List<String> downloadUrlFormats;
+
+  @Setter
+  @Getter
+  private boolean executable;
 
   @Autowired
   public DownloadIceAdapterTask(ClientProperties clientProperties, I18n i18n) {
@@ -58,18 +70,23 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
 
     updateTitle(i18n.get("iceAdapter.download.title", version));
 
-    List<String> downloadUrlFormats = clientProperties.getIceAdapter().getDownloadUrlFormats();
-    if (downloadUrlFormats.isEmpty()) {
+    List<String> urlFormats = downloadUrlFormats != null
+        ? downloadUrlFormats
+        : clientProperties.getIceAdapter().getDownloadUrlFormats();
+    if (urlFormats == null || urlFormats.isEmpty()) {
       throw new IllegalStateException("No ICE adapter download URLs configured");
     }
 
     Files.createDirectories(targetFile.getParent());
 
     IOException lastException = null;
-    for (String downloadUrlFormat : downloadUrlFormats) {
+    for (String downloadUrlFormat : urlFormats) {
       URL url = URI.create(String.format(downloadUrlFormat, version)).toURL();
       try {
         downloadTo(url);
+        if (executable && !Files.isExecutable(targetFile) && !targetFile.toFile().setExecutable(true, false)) {
+          throw new IOException("Could not mark ICE adapter `" + targetFile + "` as executable");
+        }
         return null;
       } catch (IOException e) {
         log.warn("Could not download ICE adapter version `{}` from `{}`: {}", version, url, e.toString());
@@ -86,6 +103,8 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
   private void downloadTo(URL url) throws IOException {
     log.info("Downloading ICE adapter from `{}`", url);
     URLConnection urlConnection = url.openConnection();
+    urlConnection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    urlConnection.setReadTimeout(READ_TIMEOUT_MS);
     Path tempFile = Files.createTempFile(targetFile.getParent(), "ice-adapter", null);
 
     try (
