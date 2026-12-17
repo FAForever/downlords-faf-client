@@ -13,7 +13,6 @@ import com.faforever.client.task.CompletableTask;
 import com.faforever.client.task.ResourceLocks;
 import com.faforever.client.util.Assert;
 import com.faforever.client.util.Validator;
-import com.faforever.commons.fa.ForgedAllianceExePatcher;
 import com.faforever.commons.io.ByteCopier;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.slf4j.Slf4j;
@@ -103,9 +102,6 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
 
     copyGameFilesToFafBinDirectory();
     downloadFafExeIfNecessary(exePath);
-    if (ForgedAllianceExePatcher.readVersion(exePath) != version) {
-      ForgedAllianceExePatcher.patchVersion(exePath, version);
-    }
     log.trace("Binaries have been updated successfully");
     return null;
   }
