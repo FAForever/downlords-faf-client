@@ -7,10 +7,8 @@ import com.faforever.client.io.ChecksumMismatchException;
 import com.faforever.client.io.DownloadService;
 import com.faforever.client.io.FeaturedModFileCacheService;
 import com.faforever.client.preferences.DataPrefs;
-import com.faforever.client.preferences.PreferencesService;
 import com.faforever.client.task.CompletableTask;
 import com.faforever.commons.api.dto.FeaturedModFile;
-import com.faforever.commons.fa.ForgedAllianceExePatcher;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.maven.artifact.versioning.ComparableVersion;
@@ -22,7 +20,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.Map;
@@ -93,11 +90,7 @@ public class SimpleHttpFeaturedModUpdaterTask extends CompletableTask<PatchResul
               if (!featuredModFileCacheService.isCached(featuredModFile)) {
                 Path cachedFilePath = featuredModFileCacheService.getCachedFilePath(featuredModFile);
                 Files.createDirectories(cachedFilePath.getParent());
-                if (PreferencesService.FORGED_ALLIANCE_EXE.equals(featuredModFile.getName())) {
-                  patchOrDownloadForgedAllianceExe(featuredModFile, cachedFilePath, targetPath);
-                } else {
-                  downloadFeaturedModFile(featuredModFile, cachedFilePath);
-                }
+                downloadFeaturedModFile(featuredModFile, cachedFilePath);
               }
               featuredModFileCacheService.copyFeaturedModFileFromCache(featuredModFile, targetPath);
             }
@@ -128,26 +121,6 @@ public class SimpleHttpFeaturedModUpdaterTask extends CompletableTask<PatchResul
     log.info("Featured mod `{}` updated to version `{}`", featuredMod.technicalName(), maxVersion);
 
     return new PatchResult(new ComparableVersion(String.valueOf(maxVersion)), initFile);
-  }
-
-  private void patchOrDownloadForgedAllianceExe(FeaturedModFile featuredModFile, Path cachedFilePath, Path targetPath) throws IOException, ChecksumMismatchException, NoSuchAlgorithmException {
-    if (Files.exists(targetPath)) {
-      Files.createDirectories(cachedFilePath.getParent());
-      Path tempFile = Files.createTempFile(cachedFilePath.getParent(), "download", null);
-      // Make a copy of the currently installed ForgedAlliance.exe
-      Files.copy(targetPath, tempFile, StandardCopyOption.REPLACE_EXISTING);
-      int version = Integer.parseInt(featuredModFile.getVersion());
-      ForgedAllianceExePatcher.patchVersion(tempFile, version);
-
-      if (fileAlreadyLoaded(featuredModFile, tempFile)) {
-        // Hash matches so use the patched version
-        Files.move(tempFile, cachedFilePath, StandardCopyOption.REPLACE_EXISTING);
-        log.debug("Using locally patched `{}` for version `{}`", featuredModFile.getName(), version);
-        return;
-      }
-    }
-
-    downloadFeaturedModFile(featuredModFile, cachedFilePath);
   }
 
   private boolean fileAlreadyLoaded(FeaturedModFile featuredModFile, Path targetPath) throws IOException {
