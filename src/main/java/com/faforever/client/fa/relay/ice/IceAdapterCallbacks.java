@@ -22,7 +22,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class IceAdapterCallbacks {
 
-  private final IceAdapter iceAdapter;
+  // The adapter process this instance listens to, not the selector: its last messages still arrive after the game's
+  // network was deselected.
+  private final IceAdapterImpl iceAdapter;
   private final FafServerAccessor fafServerAccessor;
 
   public void onConnectionStateChanged(String newState) {

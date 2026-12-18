@@ -6,14 +6,8 @@ import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.commons.api.dto.CoturnServer;
-import com.faforever.commons.lobby.ConnectToPeerGpgCommand;
-import com.faforever.commons.lobby.DisconnectFromPeerGpgCommand;
-import com.faforever.commons.lobby.GameLaunchResponse;
 import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
-import com.faforever.commons.lobby.HostGameGpgCommand;
-import com.faforever.commons.lobby.IceMsgGpgCommand;
-import com.faforever.commons.lobby.JoinGameGpgCommand;
 import com.faforever.commons.lobby.MessageTarget;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,7 +18,6 @@ import io.netty.handler.codec.CorruptedFrameException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.reactivestreams.Publisher;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -57,10 +50,19 @@ import java.util.concurrent.CompletableFuture;
 @Lazy
 @Slf4j
 @RequiredArgsConstructor
-public class NativeIceAdapter implements IceAdapter, InitializingBean {
+public class NativeIceAdapter implements IceAdapter {
 
   private static final byte ARG_INT = 0;
   private static final byte ARG_STRING = 1;
+  // CreateLobby: the lobby init mode (auto for matchmaker games), the game port (0: the game picks one) and the NAT
+  // traversal provider, as the ICE adapter sends them.
+  private static final int LOBBY_INIT_MODE_NORMAL = 0;
+  private static final int LOBBY_INIT_MODE_AUTO = 1;
+  private static final int ANY_GAME_PORT = 0;
+  private static final int NAT_TRAVERSAL_PROVIDER = 1;
+  // ConnectToPeer: whether this side offers the ICE connection.
+  private static final int OFFER = 1;
+  private static final int NO_OFFER = 0;
   // Far above any GPGNet message; a larger length means the stream is not GPGNet.
   private static final int MAX_FIELD_BYTES = 16 * 1024 * 1024;
 
@@ -77,42 +79,44 @@ public class NativeIceAdapter implements IceAdapter, InitializingBean {
   private volatile String iceServersJson = "[]";
   private volatile DisposableServer server;
   private volatile Connection gameConnection;
-  private GameType gameType;
+  private volatile GameType gameType;
   private Sinks.Many<byte[]> toGame;
 
   @Override
-  public void afterPropertiesSet() {
-    fafServerAccessor.getEvents(JoinGameGpgCommand.class)
-                     .doOnNext(message -> send("JoinGame", message.getUsername(), message.getPeerUid()))
-                     .doOnError(throwable -> log.warn("Unable to join game", throwable))
-                     .retry()
-                     .subscribe();
-    fafServerAccessor.getEvents(HostGameGpgCommand.class)
-                     .doOnNext(message -> send("HostGame", message.getMap()))
-                     .doOnError(throwable -> log.warn("Unable to host game", throwable))
-                     .retry()
-                     .subscribe();
-    fafServerAccessor.getEvents(ConnectToPeerGpgCommand.class)
-                     .doOnNext(message -> send("ConnectToPeer", message.getUsername(), message.getPeerUid(),
-                                               message.isOffer() ? 1 : 0))
-                     .doOnError(throwable -> log.warn("Unable to connect to peer", throwable))
-                     .retry()
-                     .subscribe();
-    fafServerAccessor.getEvents(DisconnectFromPeerGpgCommand.class)
-                     .doOnNext(message -> send("DisconnectFromPeer", message.getUid()))
-                     .doOnError(throwable -> log.warn("Unable to disconnect from peer", throwable))
-                     .retry()
-                     .subscribe();
-    fafServerAccessor.getEvents(IceMsgGpgCommand.class)
-                     .doOnNext(message -> send("IceMsg", message.getSender(), iceMessageText(message.getRecord())))
-                     .doOnError(throwable -> log.warn("Unable to ice msg", throwable))
-                     .retry()
-                     .subscribe();
-    fafServerAccessor.getEvents(GameLaunchResponse.class)
-                     .doOnNext(message -> gameType = message.getGameType())
-                     .doOnError(throwable -> log.warn("Unable to update game type", throwable))
-                     .retry()
-                     .subscribe();
+  public void setGameType(GameType gameType) {
+    this.gameType = gameType;
+  }
+
+  @Override
+  public void joinGame(String remotePlayerLogin, int remotePlayerId) {
+    send("JoinGame", remotePlayerLogin, remotePlayerId);
+  }
+
+  @Override
+  public void hostGame(String mapName) {
+    send("HostGame", mapName);
+  }
+
+  @Override
+  public void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer) {
+    send("ConnectToPeer", remotePlayerLogin, remotePlayerId, offer ? OFFER : NO_OFFER);
+  }
+
+  @Override
+  public void disconnectFromPeer(int remotePlayerId) {
+    send("DisconnectFromPeer", remotePlayerId);
+  }
+
+  @Override
+  public void iceMsg(int remotePlayerId, Object message) {
+    String text;
+    try {
+      text = iceMessageText(message);
+    } catch (IllegalArgumentException e) {
+      log.warn("Native network: dropping an ICE message from {} that can't be written", remotePlayerId, e);
+      return;
+    }
+    send("IceMsg", remotePlayerId, text);
   }
 
   /** The game runs its own peer links; with force relay it offers only relayed candidates. */
@@ -233,7 +237,8 @@ public class NativeIceAdapter implements IceAdapter, InitializingBean {
   private void sendLobbySetup() {
     PlayerInfo player = playerService.getCurrentPlayer();
     send("IceServers", iceServersJson);
-    send("CreateLobby", gameType == GameType.MATCHMAKER ? 1 : 0, 0, player.getUsername(), player.getId(), 1);
+    int initMode = gameType == GameType.MATCHMAKER ? LOBBY_INIT_MODE_AUTO : LOBBY_INIT_MODE_NORMAL;
+    send("CreateLobby", initMode, ANY_GAME_PORT, player.getUsername(), player.getId(), NAT_TRAVERSAL_PROVIDER);
   }
 
   private void send(String command, Object... args) {

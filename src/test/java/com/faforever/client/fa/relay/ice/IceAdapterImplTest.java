@@ -112,6 +112,28 @@ public class IceAdapterImplTest extends ServiceTest {
   }
 
   @Test
+  public void testTheLobbyServersMessagesGoToTheAdapterProcess() {
+    instance.joinGame("host", 3);
+    instance.hostGame("map");
+    instance.connectToPeer("other", 9, true);
+    instance.disconnectFromPeer(9);
+    instance.iceMsg(9, "{}");
+
+    verify(iceAdapterApi).joinGame("host", 3);
+    verify(iceAdapterApi).hostGame("map");
+    verify(iceAdapterApi).connectToPeer("other", 9, true);
+    verify(iceAdapterApi).disconnectFromPeer(9);
+    verify(iceAdapterApi).iceMsg(9, "{}");
+  }
+
+  @Test
+  public void testSetGameType() throws Exception {
+    instance.setGameType(GameType.MATCHMAKER);
+    instance.setLobbyInitMode();
+    verify(iceAdapterApi).setLobbyInitMode("auto");
+  }
+
+  @Test
   public void testSetMatchmaker() throws Exception {
     instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
     instance.setLobbyInitMode();

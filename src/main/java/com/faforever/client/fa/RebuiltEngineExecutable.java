@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 /**
- * Reads what the rebuilt engine (scfa-re) says about itself in its exe's version resource. Both it and the original
+ * Reads what the rebuilt engine says about itself in its exe's version resource. Both it and the original
  * game are named ForgedAlliance.exe, so the client can't tell them apart by name. The file is parsed here rather than
  * through Windows, as the client also runs on Linux.
  */
