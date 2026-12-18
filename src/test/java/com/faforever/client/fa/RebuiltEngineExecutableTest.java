@@ -100,6 +100,13 @@ public class RebuiltEngineExecutableTest {
   }
 
   @Test
+  public void testASectionLargerThanTheFileIsNotRead() throws Exception {
+    Path executable = TestExecutables.writeSectionLargerThanTheFile(tempDirectory.resolve("ForgedAlliance.exe"));
+
+    assertEquals(Optional.empty(), RebuiltEngineExecutable.readVersionString(executable, KEY));
+  }
+
+  @Test
   public void testNoPeSignature() throws Exception {
     assertFalse(RebuiltEngineExecutable.takesBuiltInNetwork(TestExecutables.writeWithoutPeSignature(tempDirectory.resolve("ForgedAlliance.exe"))));
   }

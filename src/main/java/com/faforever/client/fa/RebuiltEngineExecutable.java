@@ -27,6 +27,8 @@ public class RebuiltEngineExecutable {
   public final String BUILT_IN_NETWORK_KEY = "ScfaNativeNetwork";
   public final String BUILT_IN_NETWORK_GPGNET = "gpgnet";
   private final int RT_VERSION = 16;
+  // Far above any version resource; a resource section larger than this isn't read.
+  private final int MAX_RESOURCE_SECTION_BYTES = 16 * 1024 * 1024;
 
   /** Whether this exe can run the game's own network while the client serves GPGNet, instead of an ICE adapter. */
   public boolean takesBuiltInNetwork(Path executable) {
@@ -65,7 +67,11 @@ public class RebuiltEngineExecutable {
       int virtualAddress = sections.getInt(section * 40 + 12);
       int rawSize = sections.getInt(section * 40 + 16);
       if (resourceRva >= virtualAddress && resourceRva < virtualAddress + rawSize) {
-        ByteBuffer resources = read(channel, sections.getInt(section * 40 + 20), rawSize);
+        long rawOffset = Integer.toUnsignedLong(sections.getInt(section * 40 + 20));
+        if (rawSize > MAX_RESOURCE_SECTION_BYTES || rawOffset + rawSize > channel.size()) {
+          return null;
+        }
+        ByteBuffer resources = read(channel, rawOffset, rawSize);
         return findVersionInfo(resources, resourceRva - virtualAddress, virtualAddress);
       }
     }

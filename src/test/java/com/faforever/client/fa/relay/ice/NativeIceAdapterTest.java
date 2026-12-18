@@ -366,16 +366,71 @@ public class NativeIceAdapterTest extends ServiceTest {
   }
 
   @Test
-  public void testANewGameConnectionClosesTheOldOne() throws Exception {
+  public void testASecondConnectionIsRefusedAndTheGameKeepsItsPlace() throws Exception {
     gameConnected();
     try (Socket second = new Socket(InetAddress.getLoopbackAddress(), game.getPort())) {
-      DataInputStream in = new DataInputStream(second.getInputStream());
-      second.getOutputStream().write(frame("GameState", "Idle"));
-      second.getOutputStream().flush();
-      assertEquals(List.of("IceServers", "[]"), readMessage(second, in));
-
-      game.setSoTimeout(WAIT_MILLIS);
-      assertEquals(-1, fromClient.read());
+      second.setSoTimeout(WAIT_MILLIS);
+      assertEquals(-1, second.getInputStream().read());
     }
+
+    sendFromGame("GameState", "Idle");
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+  }
+
+  @Test
+  public void testAGameDoesntGetTheTurnCredentialsOfTheGameBefore() throws Exception {
+    CoturnServer server = new CoturnServer();
+    server.setUsername("0:1234");
+    server.setCredential("secret");
+    server.setUrls(java.util.Set.of(java.net.URI.create("turn://relay.example:3478")));
+    instance.setIceServers(List.of(server));
+    game.close();
+
+    int port = instance.start(2003, false).get();
+    game = new Socket(InetAddress.getLoopbackAddress(), port);
+    fromClient = new DataInputStream(game.getInputStream());
+    sendFromGame("GameState", "Idle");
+
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+  }
+
+  @Test
+  public void testStopClosesThePortEvenWhileItOpens() throws Exception {
+    java.util.concurrent.CompletableFuture<Integer> opening = instance.start(2004, false);
+    instance.stop();
+    int port = opening.get();
+
+    assertThrows(java.net.ConnectException.class, () -> {
+      for (int i = 0; i < 50; i++) {
+        try (Socket late = new Socket(InetAddress.getLoopbackAddress(), port)) {
+          Thread.sleep(20);
+        }
+      }
+    });
+  }
+
+  @Test
+  public void testTheDecoderRefusesTooManyArguments() {
+    byte[] bad = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).putInt(3).put("Cmd".getBytes(StandardCharsets.UTF_8))
+        .putInt(100_000).array();
+    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+
+    assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.wrappedBuffer(bad)));
+  }
+
+  @Test
+  public void testTheDecoderRefusesAMessageThatNeverEnds() {
+    // 1024 string arguments of 17 KiB each that never all arrive: more than the limit is buffered without an end.
+    ByteBuffer start = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).putInt(3).put("Cmd".getBytes(StandardCharsets.UTF_8))
+        .putInt(1024);
+    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    channel.writeInbound(Unpooled.wrappedBuffer(start.array()));
+    ByteBuffer arg = ByteBuffer.allocate(5 + 17 * 1024).order(ByteOrder.LITTLE_ENDIAN).put((byte) 1).putInt(17 * 1024);
+
+    assertThrows(DecoderException.class, () -> {
+      for (int i = 0; i < 1023; i++) {
+        channel.writeInbound(Unpooled.wrappedBuffer(arg.array()));
+      }
+    });
   }
 }

@@ -103,6 +103,17 @@ public final class TestExecutables {
   }
 
   /**
+   * An exe whose only section says it is far larger than the file.
+   */
+  public static Path writeSectionLargerThanTheFile(Path file) throws IOException {
+    Path written = write(file, true, VALUE);
+    byte[] exe = Files.readAllBytes(written);
+    int sectionHeader = PE_HEADER + 24 + 240;
+    ByteBuffer.wrap(exe).order(ByteOrder.LITTLE_ENDIAN).putInt(sectionHeader + 16, 0x7FFF0000);
+    return Files.write(written, exe);
+  }
+
+  /**
    * A file that starts like an exe (MZ), but has no PE header where the DOS header points.
    */
   public static Path writeWithoutPeSignature(Path file) throws IOException {

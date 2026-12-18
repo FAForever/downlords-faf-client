@@ -39,6 +39,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The game's own network: no adapter process. The client serves GPGNet to the game itself and passes the lobby server's
@@ -63,8 +64,11 @@ public class NativeIceAdapter implements IceAdapter {
   // ConnectToPeer: whether this side offers the ICE connection.
   private static final int OFFER = 1;
   private static final int NO_OFFER = 0;
-  // Far above any GPGNet message; a larger length means the stream is not GPGNet.
+  // Far above any GPGNet message: a longer field, more arguments or a longer unfinished message means the stream is
+  // not GPGNet, and the connection is closed instead of buffering it.
   private static final int MAX_FIELD_BYTES = 16 * 1024 * 1024;
+  private static final int MAX_FRAME_BYTES = 16 * 1024 * 1024;
+  private static final int MAX_ARGS = 1024;
 
   private final PlayerService playerService;
   private final FafServerAccessor fafServerAccessor;
@@ -74,6 +78,10 @@ public class NativeIceAdapter implements IceAdapter {
   private final GameFullNotifier gameFullNotifier;
 
   private final Object sendLock = new Object();
+  // Counts start and stop calls: a port bound or a connection made for an earlier one is closed, not used.
+  private final AtomicInteger generation = new AtomicInteger();
+  // Guarded by sendLock: whether the game of the current start has connected. Only that first connection is served.
+  private boolean gameConnected;
   private volatile boolean active;
   private volatile boolean forceRelay;
   private volatile String iceServersJson = "[]";
@@ -142,17 +150,31 @@ public class NativeIceAdapter implements IceAdapter {
 
   @Override
   public CompletableFuture<Integer> start(int gameId, boolean forceRelay) {
-    this.forceRelay = forceRelay;
     stop();
-    active = true;
+    int startGeneration;
+    synchronized (sendLock) {
+      startGeneration = generation.get();
+      this.forceRelay = forceRelay;
+      // A game's TURN credentials are its own: until setIceServers gives this game's, the game gets none.
+      iceServersJson = "[]";
+      gameConnected = false;
+      active = true;
+    }
     return TcpServer.create()
                     .bindAddress(() -> new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                     .doOnBound(bound -> {
-                      server = bound;
-                      log.info("Native network: GPGNet on port {} for game {}", bound.port(), gameId);
+                      synchronized (sendLock) {
+                        if (startGeneration == generation.get()) {
+                          server = bound;
+                          log.info("Native network: GPGNet on port {} for game {}", bound.port(), gameId);
+                          return;
+                        }
+                      }
+                      log.debug("Native network: closing GPGNet port {} of game {}, stopped while it opened", bound.port(), gameId);
+                      bound.dispose();
                     })
                     .doOnUnbound(bound -> log.debug("Native network: GPGNet port {} closed", bound.port()))
-                    .handle(this::serveGame)
+                    .handle((inbound, outbound) -> serveGame(inbound, outbound, startGeneration))
                     .bind()
                     .map(DisposableServer::port)
                     .toFuture();
@@ -160,18 +182,23 @@ public class NativeIceAdapter implements IceAdapter {
 
   @Override
   public void stop() {
-    active = false;
+    Connection connection;
+    DisposableServer openServer;
     synchronized (sendLock) {
+      generation.incrementAndGet();
+      active = false;
       if (toGame != null) {
         toGame.tryEmitComplete();
         toGame = null;
       }
+      connection = gameConnection;
+      gameConnection = null;
+      openServer = server;
+      server = null;
     }
-    Connection connection = gameConnection;
     if (connection != null) {
       connection.dispose();
     }
-    DisposableServer openServer = server;
     if (openServer != null) {
       openServer.dispose();
     }
@@ -183,23 +210,38 @@ public class NativeIceAdapter implements IceAdapter {
       iceServersJson = objectMapper.writeValueAsString(iceServerMapper.map(coturnServers));
     } catch (JsonProcessingException e) {
       log.warn("Unable to write the ICE server list", e);
+      iceServersJson = "[]";
       return;
     }
     send("IceServers", iceServersJson);
   }
 
-  /** One game's connection. The newest one is the game. */
-  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound) {
+  /**
+   * The game's connection: the first one after {@link #start}. Any later one, or one for a stopped start, is closed, so
+   * no other program on the machine can take the game's place.
+   */
+  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, int startGeneration) {
     Sinks.Many<byte[]> toThisGame = Sinks.many().unicast().onBackpressureBuffer();
     synchronized (sendLock) {
+      if (startGeneration != generation.get() || gameConnected) {
+        log.warn("Native network: refusing another GPGNet connection; the game is already connected");
+        return Mono.empty();
+      }
+      gameConnected = true;
       toGame = toThisGame;
     }
 
     Mono<Void> fromGame = inbound.withConnection(connection -> {
-                                   Connection previous = gameConnection;
-                                   gameConnection = connection;
-                                   if (previous != null && previous != connection) {
-                                     previous.dispose();
+                                   boolean stopped;
+                                   synchronized (sendLock) {
+                                     stopped = startGeneration != generation.get();
+                                     if (!stopped) {
+                                       gameConnection = connection;
+                                     }
+                                   }
+                                   if (stopped) {
+                                     connection.dispose();
+                                     return;
                                    }
                                    connection.addHandlerLast("gpgnet", new GpgNetDecoder());
                                  })
@@ -298,6 +340,9 @@ public class NativeIceAdapter implements IceAdapter {
     @Override
     protected void decode(ChannelHandlerContext context, ByteBuf in, List<Object> out) {
       if (frameEnd(in) < 0) {
+        if (in.readableBytes() > MAX_FRAME_BYTES) {
+          throw new CorruptedFrameException("Not a GPGNet message: " + in.readableBytes() + " bytes without its end");
+        }
         return;
       }
       String command = readString(in);
@@ -316,7 +361,10 @@ public class NativeIceAdapter implements IceAdapter {
       if (at < 0 || end - at < Integer.BYTES) {
         return -1;
       }
-      int argCount = checkedLength(in.getIntLE(at));
+      int argCount = in.getIntLE(at);
+      if (argCount < 0 || argCount > MAX_ARGS) {
+        throw new CorruptedFrameException("Not a GPGNet message: " + argCount + " arguments");
+      }
       at += Integer.BYTES;
       for (int i = 0; i < argCount && at >= 0; i++) {
         if (at >= end) {
