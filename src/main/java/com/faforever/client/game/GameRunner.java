@@ -142,6 +142,8 @@ public class GameRunner implements InitializingBean {
   private CompletableFuture<Void> matchmakerFuture;
   // Read off the FX thread when a match arrives.
   private volatile CompletableFuture<Void> customGameFuture;
+  // The game file updates matchmaker searches started early, each after the one before; they can outlive a search.
+  private volatile CompletableFuture<Void> searchFileUpdate = completedFuture(null);
   private volatile boolean gameKilled;
   // The online launch, from its launch response until its cleanup is over: the one game slot, and how that launch
   // and its game are ended, also before the client knows the game as running. Launch requests aren't exclusive while
@@ -194,6 +196,10 @@ public class GameRunner implements InitializingBean {
       beforeStoppingGame.run();
       game.destroy();
       return true;
+    }
+
+    synchronized boolean ended() {
+      return endedBy != null;
     }
 
     synchronized boolean started(Process process) {
@@ -307,8 +313,14 @@ public class GameRunner implements InitializingBean {
         "league.loadInfo", () -> getDivisionInfo(leaderboard).toFuture());
     CompletableFuture<Integer> runReplayServerFuture = taskService.submitFutureTask("replayServer.connecting",
                                                                                     () -> replayServer.start(uid));
-    CompletableFuture<Integer> runIceAdapterFuture = taskService.submitFutureTask("iceAdapter.connecting",
-                                                                                  () -> startIceAdapter(uid));
+    // The network type is chosen from the game executable, which the preparation can replace. A launch ended
+    // meanwhile doesn't start it.
+    CompletableFuture<Integer> runIceAdapterFuture = preparation.thenCompose(_ -> {
+      if (pending.ended()) {
+        return CompletableFuture.failedFuture(new CancellationException("The game launch was ended"));
+      }
+      return taskService.submitFutureTask("iceAdapter.connecting", () -> startIceAdapter(uid));
+    });
 
     CompletableFuture<Void> networksStarted = pending.networksStarted;
     CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture).whenComplete((_, failure) -> {
@@ -329,7 +341,12 @@ public class GameRunner implements InitializingBean {
                          ready.completeExceptionally(failure);
                        }
                      });
-    // A failed network start ends the launch without waiting for the map download.
+    // A failed network start or preparation ends the launch without waiting for the map download.
+    preparation.whenComplete((_, failure) -> {
+      if (failure != null) {
+        pending.end(failure, () -> gameKilled = true);
+      }
+    });
     networksStarted.whenComplete((_, failure) -> {
       if (failure != null) {
         pending.end(failure, () -> gameKilled = true);
@@ -415,8 +432,11 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
-    // The replaced launch is over, and the server told, before this game is asked for.
-    customGameFuture = endPendingLaunch("another game is being hosted").thenCompose(_ -> {
+    // The replaced launch is over, the server told, and a stopped search's file update done, before this game's
+    // files are prepared.
+    CompletableFuture<Void> filesFree = endPendingLaunch("another game is being hosted").thenCompose(
+        _ -> searchFileUpdateSettled());
+    customGameFuture = filesFree.thenCompose(_ -> {
       requireLatestCustomRequest(request);
       return prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(), newGameInfo.map(),
                                            () -> {
@@ -484,8 +504,11 @@ public class GameRunner implements InitializingBean {
     log.info("Joining game: '{}' ({})", game.getTitle(), game.getId());
 
     Set<String> simModUIds = game.getSimMods().keySet();
-    // The replaced launch is over, and the server told, before this game is asked for.
-    customGameFuture = endPendingLaunch("another game is being joined").thenCompose(_ -> {
+    // The replaced launch is over, the server told, and a stopped search's file update done, before this game's
+    // files are prepared.
+    CompletableFuture<Void> filesFree = endPendingLaunch("another game is being joined").thenCompose(
+        _ -> searchFileUpdateSettled());
+    customGameFuture = filesFree.thenCompose(_ -> {
       requireLatestCustomRequest(request);
       return prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(), () -> {
         requireLatestCustomRequest(request);
@@ -506,6 +529,29 @@ public class GameRunner implements InitializingBean {
           }
           return null;
         });
+  }
+
+  /** Takes the game slot for a tutorial or offline game, so it can't overlap an online launch; null when taken. */
+  private PendingLaunch claimOfflineSlot() {
+    PendingLaunch pending = new PendingLaunch(false, new CompletableFuture<>());
+    pending.networksStarted.complete(null);
+    pending.workSettled.complete(null);
+    if (!pendingLaunch.compareAndSet(null, pending)) {
+      log.info("A game is being started or played, ignoring offline game launch");
+      notificationService.addImmediateWarnNotification("game.gameRunning");
+      return null;
+    }
+    return pending;
+  }
+
+  private void releaseSlot(PendingLaunch pending) {
+    pendingLaunch.compareAndSet(pending, null);
+    pending.finished.complete(null);
+  }
+
+  /** Settles once a search's early game file update is over, so a host or join request doesn't prepare under it. */
+  private CompletableFuture<Void> searchFileUpdateSettled() {
+    return searchFileUpdate.handle((_, _) -> null);
   }
 
   private boolean customRequestInFlight() {
@@ -571,16 +617,22 @@ public class GameRunner implements InitializingBean {
     // started or requested, and again by the matched launch once it holds the game slot, which is quick when nothing
     // changed. A match that arrives while another launch holds the slot is refused without touching the files.
     boolean filesFree = pendingLaunch.get() == null && !customRequestInFlight();
-    CompletableFuture<Void> earlyUpdate = filesFree ? featuredModService.updateFeaturedModToLatest(
-        FAF.getTechnicalName(), false) : completedFuture(null);
+    // It starts after an earlier search's update is over, so the record of updates covers every one still running.
+    CompletableFuture<Void> earlyUpdate = searchFileUpdateSettled().thenCompose(
+        _ -> filesFree ? featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false) : completedFuture(
+            null));
+    searchFileUpdate = earlyUpdate;
     matchmakerFuture = earlyUpdate.thenCompose(_ -> match).thenCompose(response -> {
       requireLatestSearch(search);
       // A host or join request that is still preparing its own game files keeps them: one game at a time.
       if (customRequestInFlight()) {
         throw new GameAlreadyStartingException(response.getUid());
       }
-      return startOnlineGame(response,
-                             () -> featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false));
+      // Checked again once the launch holds the slot: a stop from then on finds the launch and ends it.
+      return startOnlineGame(response, () -> {
+        requireLatestSearch(search);
+        return featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false);
+      });
     });
 
     matchmakerFuture.whenComplete((_, throwable) -> {
@@ -772,13 +824,24 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
+    PendingLaunch slot = claimOfflineSlot();
+    if (slot == null) {
+      return;
+    }
     String mapFolderName = mapVersion.folderName();
-    CompletableFuture<Void> downloadMapFuture = mapService.downloadIfNecessary(mapFolderName).toFuture();
-    CompletableFuture<Void> updateTutorialFuture = featuredModService.updateFeaturedModToLatest(
-        TUTORIALS.getTechnicalName(), false);
+    CompletableFuture<Void> downloadMapFuture;
+    CompletableFuture<Void> updateTutorialFuture;
+    try {
+      downloadMapFuture = mapService.downloadIfNecessary(mapFolderName).toFuture();
+      updateTutorialFuture = featuredModService.updateFeaturedModToLatest(TUTORIALS.getTechnicalName(), false);
+    } catch (RuntimeException e) {
+      releaseSlot(slot);
+      throw e;
+    }
 
     CompletableFuture.allOf(updateTutorialFuture, downloadMapFuture)
-                     .thenApply(_ -> forgedAllianceLaunchService.launchOfflineGame(technicalMapName))
+                     .thenApply(_ -> slot.startGame(
+                         () -> forgedAllianceLaunchService.launchOfflineGame(technicalMapName)))
                      .whenCompleteAsync((process, _) -> {
                        if (process != null) {
                          this.process.set(process);
@@ -786,8 +849,13 @@ public class GameRunner implements InitializingBean {
                      }, fxApplicationThreadExecutor)
                      .thenCompose(Process::onExit)
                      .thenAccept(this::handleTermination)
+                     .whenComplete((_, _) -> releaseSlot(slot))
                      .exceptionally(throwable -> {
                        throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
+                       if (throwable instanceof CancellationException) {
+                         log.info("Tutorial launch ended before its game started: {}", throwable.getMessage());
+                         return null;
+                       }
                        log.error("Launching tutorials failed", throwable);
                        if (throwable instanceof NotifiableException notifiableException) {
                          notificationService.addErrorNotification(notifiableException);
@@ -810,7 +878,11 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
-    CompletableFuture.supplyAsync(() -> forgedAllianceLaunchService.launchOfflineGame(null))
+    PendingLaunch slot = claimOfflineSlot();
+    if (slot == null) {
+      return;
+    }
+    CompletableFuture.supplyAsync(() -> slot.startGame(() -> forgedAllianceLaunchService.launchOfflineGame(null)))
                      .whenCompleteAsync((process, _) -> {
                        if (process != null) {
                          this.process.set(process);
@@ -818,8 +890,13 @@ public class GameRunner implements InitializingBean {
                      }, fxApplicationThreadExecutor)
                      .thenCompose(Process::onExit)
                      .thenAccept(this::handleTermination)
+                     .whenComplete((_, _) -> releaseSlot(slot))
                      .exceptionally(throwable -> {
                        throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
+                       if (throwable instanceof CancellationException) {
+                         log.info("Offline game launch ended before its game started: {}", throwable.getMessage());
+                         return null;
+                       }
                        log.error("Launching offline game failed", throwable);
                        if (throwable instanceof NotifiableException notifiableException) {
                          notificationService.addErrorNotification(notifiableException);
