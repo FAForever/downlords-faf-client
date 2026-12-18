@@ -82,7 +82,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -141,15 +140,14 @@ public class GameRunner implements InitializingBean {
   private final ReadOnlyObjectWrapper<Long> pid = new ReadOnlyObjectWrapper<>();
 
   private CompletableFuture<Void> matchmakerFuture;
-  private CompletableFuture<Void> customGameFuture;
+  // Read off the FX thread when a match arrives.
+  private volatile CompletableFuture<Void> customGameFuture;
   private volatile boolean gameKilled;
-  // Set from a launch response until that game is over. Launch requests aren't exclusive while they wait for the
-  // server: two host or join requests get the same response, and a matchmaker match or a late answer to an earlier
-  // request can arrive while another game is starting or running. The game and its network start once: a second start
-  // would replace the first game's network choice and close its connection.
-  private final AtomicBoolean launching = new AtomicBoolean();
-  // The online launch from its launch response until its cleanup is over, so that it and its game can be ended also
-  // before the client knows that game as running.
+  // The online launch, from its launch response until its cleanup is over: the one game slot, and how that launch
+  // and its game are ended, also before the client knows the game as running. Launch requests aren't exclusive while
+  // they wait for the server: two host or join requests get the same response, and a matchmaker match or a late answer
+  // to an earlier request can arrive while another game is starting or running. The game and its network start once:
+  // a second start would replace the first game's network choice and close its connection.
   private final AtomicReference<PendingLaunch> pendingLaunch = new AtomicReference<>();
   // The latest host or join request and matchmaker search; an older one stops before it is sent.
   private final AtomicInteger customRequests = new AtomicInteger();
@@ -163,6 +161,8 @@ public class GameRunner implements InitializingBean {
   private static final class PendingLaunch {
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private final CompletableFuture<Void> networksStarted = new CompletableFuture<>();
+    // Its network starts and its game file preparation have settled, whether they succeeded or not.
+    private final CompletableFuture<Void> workSettled = new CompletableFuture<>();
     private final CompletableFuture<Void> finished;
     // A matchmaker game, the only kind that cancelling the matchmaker search ends.
     private final boolean matchmade;
@@ -176,8 +176,8 @@ public class GameRunner implements InitializingBean {
     }
 
     /**
-     * Fails the launch once both network starts have settled, so a later launch can't overlap them, and its game
-     * doesn't start; or, when that game has started, stops it. Returns whether it stopped a running game.
+     * Fails the launch once its network starts and file preparation have settled, so a later launch can't overlap them,
+     * and its game doesn't start; or, when that game has started, stops it. Returns whether it stopped a running game.
      */
     synchronized boolean end(Throwable reason, Runnable beforeStoppingGame) {
       if (endedBy != null) {
@@ -185,7 +185,7 @@ public class GameRunner implements InitializingBean {
       }
       endedBy = reason;
       if (game == null) {
-        networksStarted.whenComplete((_, _) -> ready.completeExceptionally(reason));
+        workSettled.whenComplete((_, _) -> ready.completeExceptionally(reason));
         return false;
       }
       if (!game.isAlive()) {
@@ -263,32 +263,38 @@ public class GameRunner implements InitializingBean {
 
   @VisibleForTesting
   CompletableFuture<Void> startOnlineGame(GameLaunchResponse gameLaunchResponse) {
-    if (!launching.compareAndSet(false, true)) {
+    return startOnlineGame(gameLaunchResponse, () -> completedFuture(null));
+  }
+
+  /** Starts the game of a launch response; {@code preparation} runs once this launch holds the game slot. */
+  private CompletableFuture<Void> startOnlineGame(GameLaunchResponse gameLaunchResponse,
+                                                  Supplier<CompletableFuture<Void>> preparation) {
+    CompletableFuture<Void> finished = new CompletableFuture<>();
+    PendingLaunch pending = new PendingLaunch(gameLaunchResponse.getGameType() == GameType.MATCHMAKER, finished);
+    // Taking the slot publishes the launch in the same step, so ending it is never lost.
+    if (!pendingLaunch.compareAndSet(null, pending)) {
       GameAlreadyStartingException refused = new GameAlreadyStartingException(gameLaunchResponse.getUid());
       log.info(refused.getMessage());
       return CompletableFuture.failedFuture(refused);
     }
-    CompletableFuture<Void> finished = new CompletableFuture<>();
-    // Published before anything starts, so that ending the launch is never lost.
-    PendingLaunch pending = new PendingLaunch(gameLaunchResponse.getGameType() == GameType.MATCHMAKER, finished);
-    pendingLaunch.set(pending);
-    finished.whenComplete((_, _) -> pendingLaunch.compareAndSet(pending, null));
     CompletableFuture<Void> game;
     try {
-      game = launchGame(gameLaunchResponse, pending);
+      game = launchGame(gameLaunchResponse, pending, preparation.get());
     } catch (RuntimeException e) {
       pending.networksStarted.complete(null);
-      launching.set(false);
+      pending.workSettled.complete(null);
+      pendingLaunch.compareAndSet(pending, null);
       finished.complete(null);
       throw e;
     }
     return game.whenComplete((_, _) -> {
-      launching.set(false);
+      pendingLaunch.compareAndSet(pending, null);
       finished.complete(null);
     });
   }
 
-  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse, PendingLaunch pending) {
+  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse, PendingLaunch pending,
+                                             CompletableFuture<Void> preparation) {
     int uid = gameLaunchResponse.getUid();
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
@@ -312,8 +318,10 @@ public class GameRunner implements InitializingBean {
         networksStarted.completeExceptionally(failure);
       }
     });
+    CompletableFuture.allOf(networksStarted, preparation).whenComplete((_, _) -> pending.workSettled.complete(null));
     CompletableFuture<Void> ready = pending.ready;
-    CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
+    CompletableFuture.allOf(preparation, downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture,
+                            runIceAdapterFuture)
                      .whenComplete((_, failure) -> {
                        if (failure == null) {
                          ready.complete(null);
@@ -500,6 +508,11 @@ public class GameRunner implements InitializingBean {
         });
   }
 
+  private boolean customRequestInFlight() {
+    CompletableFuture<Void> request = customGameFuture;
+    return request != null && !request.isDone();
+  }
+
   /** Fails a host or join request that a newer one has replaced, before it is prepared or sent. */
   private void requireLatestCustomRequest(int request) {
     if (customRequests.get() != request) {
@@ -549,11 +562,25 @@ public class GameRunner implements InitializingBean {
     log.info("Matchmaking search has been started");
 
     int search = searches.incrementAndGet();
-    // Listens at once, also while another game is starting: one game starts at a time, so a match that arrives before
-    // that launch is over is refused, and one that arrives later starts.
-    matchmakerFuture = prepareAndLaunchGameWhenReady(FAF.getTechnicalName(), Set.of(), null, () -> {
+    // Listens at once; a match that arrives after the search was stopped starts nothing.
+    CompletableFuture<GameLaunchResponse> match = fafServerAccessor.startSearchMatchmaker().thenApply(response -> {
       requireLatestSearch(search);
-      return fafServerAccessor.startSearchMatchmaker();
+      return response;
+    });
+    // The game files belong to whichever game starts. They're brought up to date now only when no other game is being
+    // started or requested, and again by the matched launch once it holds the game slot, which is quick when nothing
+    // changed. A match that arrives while another launch holds the slot is refused without touching the files.
+    boolean filesFree = pendingLaunch.get() == null && !customRequestInFlight();
+    CompletableFuture<Void> earlyUpdate = filesFree ? featuredModService.updateFeaturedModToLatest(
+        FAF.getTechnicalName(), false) : completedFuture(null);
+    matchmakerFuture = earlyUpdate.thenCompose(_ -> match).thenCompose(response -> {
+      requireLatestSearch(search);
+      // A host or join request that is still preparing its own game files keeps them: one game at a time.
+      if (customRequestInFlight()) {
+        throw new GameAlreadyStartingException(response.getUid());
+      }
+      return startOnlineGame(response,
+                             () -> featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false));
     });
 
     matchmakerFuture.whenComplete((_, throwable) -> {
@@ -593,7 +620,7 @@ public class GameRunner implements InitializingBean {
 
   /** Whether an online game is being started or played, until its cleanup is over. */
   public boolean isLaunching() {
-    return launching.get();
+    return pendingLaunch.get() != null;
   }
 
   private boolean waitingForMatchMakerGame() {

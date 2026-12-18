@@ -652,33 +652,152 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
-  public void aMatchmakerSearchStartedWhileAGameIsStartingListensAtOnce() throws Exception {
+  public void aMatchmakerSearchStartedWhileAGameIsStartingListensAtOnceAndLeavesItsFiles() throws Exception {
     GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
     mockMatchmakerGame(gameLaunchResponse);
     when(fafServerAccessor.startSearchMatchmaker()).thenReturn(new CompletableFuture<>());
     // The network doesn't finish starting, so the game is still being started.
     doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
                                                                                      .submitFutureTask(anyString(), any());
-    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(new CompletableFuture<>());
+    CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting);
     instance.startOnlineGame(gameLaunchResponse);
 
     instance.startSearchMatchmaker();
+    networkStarting.completeExceptionally(new IOException("no port"));
 
     verify(fafServerAccessor).startSearchMatchmaker();
+    verify(featuredModService, never()).updateFeaturedModToLatest(any(), anyBoolean());
     verify(notificationService, never()).addImmediateWarnNotification("game.gameRunning");
   }
 
   @Test
-  public void aMatchmakerSearchStoppedWhileItsGameIsPreparedDoesntListen() throws Exception {
+  public void aMatchThatArrivesWhileAnotherGameIsStartingIsRefused() throws Exception {
+    GameLaunchResponse starting = GameLaunchMessageBuilder.create().defaultValues().uid(7).get();
+    mockMatchmakerGame(starting);
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting);
+    instance.startOnlineGame(starting);
+    instance.startSearchMatchmaker();
+
+    matchFound.complete(GameLaunchMessageBuilder.create().defaultValues().uid(8).gameType(GameType.MATCHMAKER).get());
+    networkStarting.completeExceptionally(new IOException("no port"));
+
+    verify(iceAdapter).start(anyInt(), anyBoolean());
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(featuredModService, never()).updateFeaturedModToLatest(any(), anyBoolean());
+  }
+
+  @Test
+  public void aMatchmakerSearchWhileAHostRequestWaitsForTheServerLeavesTheFiles() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    when(fafServerAccessor.requestHostGame(any())).thenReturn(new CompletableFuture<>());
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(new CompletableFuture<>());
+    instance.host(newGameInfo);
+
+    instance.startSearchMatchmaker();
+
+    // Only the host request's own preparation.
+    verify(featuredModService).updateFeaturedModToLatest(any(), anyBoolean());
+  }
+
+  @Test
+  public void aMatchedLaunchUpdatesTheFilesOnceItHoldsTheSlotAndCancellingDuringThatEndsIt() throws Exception {
+    GameLaunchResponse matched = GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get();
+    mockMatchmakerGame(matched);
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    CompletableFuture<Void> matchedUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(completedFuture(null))
+                                                                          .thenReturn(matchedUpdate);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    instance.startSearchMatchmaker();
+    matchFound.complete(matched);
+    verify(featuredModService, times(2)).updateFeaturedModToLatest(KnownFeaturedMod.FAF.getTechnicalName(), false);
+    assertTrue(instance.isLaunching());
+
+    instance.stopSearchMatchmaker();
+    // The ended launch keeps the slot until its file update is over.
+    assertTrue(instance.isLaunching());
+    matchedUpdate.complete(null);
+
+    assertFalse(instance.isLaunching());
+    verify(iceAdapter).stop();
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aMatchThatArrivesDuringTheEarlyFileUpdateStartsOnceTheUpdateIsDone() throws Exception {
+    GameLaunchResponse matched = GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get();
+    mockMatchmakerGame(matched);
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    CompletableFuture<Void> earlyUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(earlyUpdate)
+                                                                          .thenReturn(completedFuture(null));
+    instance.startSearchMatchmaker();
+
+    matchFound.complete(matched);
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    earlyUpdate.complete(null);
+
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aMatchThatArrivesWhileAHostRequestPreparesItsFilesIsRefused() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Void> hostUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(hostUpdate);
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    instance.host(newGameInfo);
+    instance.startSearchMatchmaker();
+
+    matchFound.complete(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
+
+    // Only the host request's own preparation, and no matched launch.
+    verify(featuredModService).updateFeaturedModToLatest(any(), anyBoolean());
+    verify(iceAdapter, never()).start(anyInt(), anyBoolean());
+  }
+
+  @Test
+  public void aMatchThatArrivesAfterTheSearchStoppedStartsNothing() throws Exception {
     mockMatchmakerGame(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
-    CompletableFuture<Void> modUpdate = new CompletableFuture<>();
-    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(modUpdate);
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
     instance.startSearchMatchmaker();
 
     instance.stopSearchMatchmaker();
-    modUpdate.complete(null);
+    matchFound.complete(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
 
-    verify(fafServerAccessor, never()).startSearchMatchmaker();
+    verify(iceAdapter, never()).start(anyInt(), anyBoolean());
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aMatchmakerSearchStoppedWhileWaitingForAStartingGamePreparesNothing() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockMatchmakerGame(gameLaunchResponse);
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(new CompletableFuture<>());
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting);
+    instance.startOnlineGame(gameLaunchResponse);
+    instance.startSearchMatchmaker();
+
+    instance.stopSearchMatchmaker();
+    networkStarting.completeExceptionally(new IOException("no port"));
+
+    verify(featuredModService, never()).updateFeaturedModToLatest(any(), anyBoolean());
   }
 
   @Test
