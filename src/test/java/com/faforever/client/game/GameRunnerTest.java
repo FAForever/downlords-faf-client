@@ -31,6 +31,7 @@ import com.faforever.client.net.ConnectionState;
 import com.faforever.client.notification.ImmediateNotification;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
+import com.faforever.client.notification.ServerNotification;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.LastGamePrefs;
 import com.faforever.client.preferences.NotificationPrefs;
@@ -71,6 +72,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
@@ -410,6 +412,150 @@ public class GameRunnerTest extends ServiceTest {
     testNoticePublisher.next(new NoticeInfo("kill", "test"));
 
     verify(process).destroy();
+  }
+
+  @Test
+  public void aKillWhileTheClientTakesTheGameOverStopsItOnceWithoutACrashReport() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(gameLaunchResponse);
+    // The FX thread takes the game over as running while the kill is being decided.
+    AtomicBoolean takenOver = new AtomicBoolean();
+    when(process.isAlive()).thenAnswer(_ -> {
+      if (takenOver.compareAndSet(false, true)) {
+        while (!waitingForFx.isEmpty()) {
+          waitingForFx.removeFirst().run();
+        }
+      }
+      return true;
+    });
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+    assertTrue(takenOver.get());
+    assertTrue(instance.isRunning());
+    // A repeated notice doesn't stop it again.
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+    when(process.exitValue()).thenReturn(1);
+    exitFuture.complete(process);
+    while (!waitingForFx.isEmpty()) {
+      waitingForFx.removeFirst().run();
+    }
+
+    verify(process).destroy();
+    // Only the server's two notices, no crash report.
+    verify(notificationService, times(2)).addNotification(any(ImmediateNotification.class));
+    verify(iceAdapter).stop();
+  }
+
+  @Test
+  public void aKillThatReadsTheTakenOverGameAsNotRunningStillStopsIt() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    when(process.isAlive()).thenReturn(false);
+    instance.startOnlineGame(gameLaunchResponse);
+    // The client took the game over, but a kill handled off the FX thread can still read it as not running.
+    assertFalse(instance.isRunning());
+    when(process.isAlive()).thenReturn(true);
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    verify(process).destroy();
+  }
+
+  @Test
+  public void aKillWhileAnEndedGameIsCleanedUpStopsNothingAndKeepsItsCrashReport() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(gameLaunchResponse);
+    waitingForFx.removeFirst().run();
+    when(process.exitValue()).thenReturn(1);
+    when(process.isAlive()).thenReturn(false);
+    // The game exits; the launch's last step waits for the FX thread.
+    exitFuture.complete(process);
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+    while (!waitingForFx.isEmpty()) {
+      waitingForFx.removeFirst().run();
+    }
+
+    verify(process, never()).destroy();
+    // The server's notice and the crash report.
+    verify(notificationService, times(2)).addNotification(any(ImmediateNotification.class));
+  }
+
+  @Test
+  public void cancellingTheMatchmakerBeforeTheGameIsKnownAsRunningStopsItAndTellsThePlayer() throws Exception {
+    mockMatchmakerGame(GameLaunchMessageBuilder.create().defaultValues().get());
+    // The client takes the started game over as running only on the FX thread, which waits here.
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startSearchMatchmaker();
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+
+    instance.stopSearchMatchmaker();
+
+    verify(process).destroy();
+    verify(notificationService).addNotification(any(ServerNotification.class));
+  }
+
+  @Test
+  public void aHostRequestAfterAGameEndedWaitsForThatGamesCleanup() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture).thenReturn(new CompletableFuture<>());
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).get());
+    waitingForFx.removeFirst().run();
+    when(process.exitValue()).thenReturn(0);
+    when(process.isAlive()).thenReturn(false);
+    // The game exits; the launch's last step waits for the FX thread.
+    exitFuture.complete(process);
+
+    instance.host(newGameInfo);
+    verify(fafServerAccessor, never()).requestHostGame(any());
+    while (!waitingForFx.isEmpty()) {
+      waitingForFx.removeFirst().run();
+    }
+
+    verify(fafServerAccessor).requestHostGame(newGameInfo);
+    verify(forgedAllianceLaunchService, times(2)).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(process, never()).destroy();
+  }
+
+  @Test
+  public void aJoinRequestAfterAGameEndedWaitsForThatGamesCleanup() throws Exception {
+    GameInfo game = GameInfoBuilder.create().defaultValues().get();
+    mockJoinGame(game);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture).thenReturn(new CompletableFuture<>());
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).get());
+    waitingForFx.removeFirst().run();
+    when(process.exitValue()).thenReturn(0);
+    when(process.isAlive()).thenReturn(false);
+    // The game exits; the launch's last step waits for the FX thread.
+    exitFuture.complete(process);
+
+    instance.join(game);
+    verify(fafServerAccessor, never()).requestJoinGame(anyInt(), any());
+    while (!waitingForFx.isEmpty()) {
+      waitingForFx.removeFirst().run();
+    }
+
+    verify(fafServerAccessor).requestJoinGame(game.getId(), null);
+    verify(process, never()).destroy();
   }
 
   @Test
@@ -1013,6 +1159,25 @@ public class GameRunnerTest extends ServiceTest {
     verify(featuredModService).updateFeaturedModToLatest(KnownFeaturedMod.TUTORIALS.getTechnicalName(), false);
     verify(forgedAllianceLaunchService).launchOfflineGame("tut");
     assertEquals(10L, instance.getRunningProcessId());
+  }
+
+  @Test
+  public void aKillWhileAnOnlineLaunchWaitsStillStopsTheRunningTutorial() throws Exception {
+    GameLaunchResponse slowMap = GameLaunchMessageBuilder.create().defaultValues().mapName("slow_map").get();
+    mockStartGameProcess(slowMap);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    instance.startOnlineGame(slowMap);
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(completedFuture(null));
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    verify(process).destroy();
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
   }
 
   @Test

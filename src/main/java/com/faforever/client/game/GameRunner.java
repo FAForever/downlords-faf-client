@@ -82,6 +82,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static com.faforever.client.game.KnownFeaturedMod.FAF;
@@ -145,12 +146,14 @@ public class GameRunner implements InitializingBean {
   // request can arrive while another game is starting or running. The game and its network start once: a second start
   // would replace the first game's network choice and close its connection.
   private final AtomicBoolean launching = new AtomicBoolean();
-  // The launch whose game the client hasn't taken over as running yet, so that it can still be ended.
-  private volatile PendingLaunch pendingLaunch;
+  // The online launch from its launch response until its cleanup is over, so that it and its game can be ended also
+  // before the client knows that game as running.
+  private final AtomicReference<PendingLaunch> pendingLaunch = new AtomicReference<>();
 
   /**
-   * A launch until its game is known as running: what it waits for before it starts the game, and the end of the whole
-   * launch, its cleanup included. Ending it is checked when the game would start, so it holds whatever has completed.
+   * An online launch: what it waits for before it starts the game, and the end of the whole launch, its cleanup
+   * included. Ending it and starting its game take the same lock, so an end either keeps the game from starting or
+   * stops it.
    */
   private static final class PendingLaunch {
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
@@ -167,19 +170,27 @@ public class GameRunner implements InitializingBean {
 
     /**
      * Fails the launch once both network starts have settled, so a later launch can't overlap them, and its game
-     * doesn't start; or, when that game has just started, stops it.
+     * doesn't start; or, when that game has started, stops it. Returns whether it stopped a running game.
      */
-    synchronized void end(Throwable reason, Runnable beforeStoppingGame) {
+    synchronized boolean end(Throwable reason, Runnable beforeStoppingGame) {
       if (endedBy != null) {
-        return;
+        return false;
       }
       endedBy = reason;
-      if (game != null) {
-        beforeStoppingGame.run();
-        game.destroy();
-      } else {
+      if (game == null) {
         networksStarted.whenComplete((_, _) -> ready.completeExceptionally(reason));
+        return false;
       }
+      if (!game.isAlive()) {
+        return false;
+      }
+      beforeStoppingGame.run();
+      game.destroy();
+      return true;
+    }
+
+    synchronized boolean started(Process process) {
+      return game == process;
     }
 
     /** Starts the game, unless the launch was ended; ending it from now on stops that game. */
@@ -218,7 +229,7 @@ public class GameRunner implements InitializingBean {
                                                                                                linksRules), WARN,
                                                                                       List.of(new DismissAction(i18n)));
                        notificationService.addNotification(notification);
-                       killGame();
+                       killGame("the server ended the game");
                      })
                      .doOnError(throwable -> log.error("Error processing notice", throwable))
                      .retry()
@@ -283,7 +294,8 @@ public class GameRunner implements InitializingBean {
 
     CompletableFuture<Void> networksStarted = CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture);
     PendingLaunch pending = new PendingLaunch(networksStarted, finished);
-    pendingLaunch = pending;
+    pendingLaunch.set(pending);
+    finished.whenComplete((_, _) -> pendingLaunch.compareAndSet(pending, null));
     CompletableFuture<Void> ready = pending.ready;
     CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
                      .whenComplete((_, failure) -> {
@@ -308,9 +320,6 @@ public class GameRunner implements InitializingBean {
                     this.process.set(process);
                     runningGameId.set(uid);
                   }
-                  if (pendingLaunch == pending) {
-                    pendingLaunch = null;
-                  }
                 }, fxApplicationThreadExecutor)
                 .thenCompose(Process::onExit)
                 .thenAccept(this::handleTermination)
@@ -326,18 +335,22 @@ public class GameRunner implements InitializingBean {
   }
 
   /**
-   * Ends a launch whose game isn't known as running yet, when another game replaces it, the server ends it or the
-   * matchmaker search is cancelled. Completes when that launch is over, its network starts and cleanup included.
+   * Ends the online launch, when another game replaces it, the server ends it or the matchmaker search is cancelled.
+   * Completes when that launch is over, its network starts and cleanup included.
    */
   private CompletableFuture<Void> endPendingLaunch(String reason) {
-    PendingLaunch pending = pendingLaunch;
+    PendingLaunch pending = pendingLaunch.get();
     if (pending == null) {
       return completedFuture(null);
     }
-    log.info("Ending the game launch that hasn't started its game: {}", reason);
-    // A game it has just started is stopped as killed, so its exit isn't reported as a crash.
-    pending.end(new CancellationException(reason), () -> gameKilled = true);
+    endLaunch(pending, reason);
     return pending.finished;
+  }
+
+  private boolean endLaunch(PendingLaunch pending, String reason) {
+    log.info("Ending the game launch: {}", reason);
+    // A game it has started is stopped as killed, so its exit isn't reported as a crash.
+    return pending.end(new CancellationException(reason), () -> gameKilled = true);
   }
 
   @VisibleForTesting
@@ -510,13 +523,10 @@ public class GameRunner implements InitializingBean {
         throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
         if (throwable instanceof CancellationException) {
           log.info("Matchmaking search has been cancelled");
-          if (isRunning()) {
+          if (killGame("the matchmaker search was cancelled")) {
             notificationService.addNotification(
                 new ServerNotification(i18n.get("matchmaker.cancelled.title"), i18n.get("matchmaker.cancelled"),
                                        Severity.INFO));
-            killGame();
-          } else {
-            endPendingLaunch("the matchmaker search was cancelled");
           }
         } else if (throwable instanceof GameAlreadyStartingException) {
           log.info("Matchmade game not started: {}", throwable.getMessage());
@@ -660,14 +670,28 @@ public class GameRunner implements InitializingBean {
   }
 
 
-  private void killGame() {
-    if (isRunning()) {
-      gameKilled = true;
-      log.info("ForgedAlliance still running, destroying process");
-      process.get().destroy();
-    } else {
-      endPendingLaunch("the game was ended before it started");
+  /** Ends the online launch and stops whatever game runs. Returns whether a running game was stopped. */
+  private boolean killGame(String reason) {
+    // Read first: ending the launch runs its cleanup, which clears the running game.
+    Process game = process.get();
+    // The launch stops its game under the lock that starts it, also before the client knows that game as running.
+    PendingLaunch pending = pendingLaunch.get();
+    if (pending != null) {
+      if (endLaunch(pending, reason)) {
+        return true;
+      }
+      if (game != null && pending.started(game)) {
+        // Its game was stopped or has exited already.
+        return false;
+      }
     }
+    if (game == null || !game.isAlive()) {
+      return false;
+    }
+    gameKilled = true;
+    log.info("ForgedAlliance still running, destroying process");
+    game.destroy();
+    return true;
   }
 
   public void launchTutorial(MapVersion mapVersion, String technicalMapName) {
