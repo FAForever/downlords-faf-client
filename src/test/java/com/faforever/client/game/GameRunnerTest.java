@@ -64,14 +64,18 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -225,6 +229,103 @@ public class GameRunnerTest extends ServiceTest {
 
     verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT),
                                                          eq(List.of("/nativenet")));
+  }
+
+  @Test
+  public void twoRequestsGivenTheSameLaunchResponseStartTheGameOnce() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    CompletableFuture<Void> first = instance.startOnlineGame(gameLaunchResponse);
+    CompletableFuture<Void> second = instance.startOnlineGame(gameLaunchResponse);
+
+    ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
+    assertInstanceOf(GameRunner.GameAlreadyStartingException.class, refused.getCause());
+    verify(iceAdapter).start(anyInt(), anyBoolean());
+    verify(replayServer).start(anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    assertFalse(first.isDone());
+
+    // Once that game is over, a game can start again.
+    exitFuture.complete(process);
+    first.get(5, TimeUnit.SECONDS);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    instance.startOnlineGame(gameLaunchResponse);
+    verify(iceAdapter, times(2)).start(anyInt(), anyBoolean());
+  }
+
+  @Test
+  public void anotherGamesLaunchResponseWhileAGameRunsStartsNothing() throws Exception {
+    GameLaunchResponse running = GameLaunchMessageBuilder.create().defaultValues().uid(1).get();
+    GameLaunchResponse late = GameLaunchMessageBuilder.create().defaultValues().uid(2).get();
+    mockStartGameProcess(running);
+    instance.startOnlineGame(running);
+
+    CompletableFuture<Void> refused = instance.startOnlineGame(late);
+
+    assertTrue(refused.isCompletedExceptionally());
+    verify(iceAdapter).start(eq(1), anyBoolean());
+    verify(iceAdapter, never()).start(eq(2), anyBoolean());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    assertTrue(instance.isRunning());
+  }
+
+  @Test
+  public void aLaunchThatFailsBeforeTheGameStartsLetsTheNextOneStart() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(CompletableFuture.failedFuture(new IOException("no port")))
+                                                  .thenReturn(completedFuture(GPG_PORT));
+
+    CompletableFuture<Void> failed = instance.startOnlineGame(gameLaunchResponse);
+    assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS));
+    instance.startOnlineGame(gameLaunchResponse);
+
+    verify(iceAdapter, times(2)).start(anyInt(), anyBoolean());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void noMatchmakerSearchStartsWhileAGameIsStarting() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    // The network doesn't finish starting, so the game is still being started.
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(new CompletableFuture<>());
+    instance.startOnlineGame(gameLaunchResponse);
+
+    instance.startSearchMatchmaker();
+
+    verify(fafServerAccessor, never()).startSearchMatchmaker();
+    verify(notificationService).addImmediateWarnNotification("game.gameRunning");
+  }
+
+  @Test
+  public void aHostRequestWhoseGameAnotherRequestStartedShowsNoError() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    // Both requests wait for the server, which answers once: both get that answer.
+    CompletableFuture<GameLaunchResponse> launchResponse = new CompletableFuture<>();
+    when(fafServerAccessor.requestHostGame(any())).thenReturn(launchResponse);
+
+    instance.host(newGameInfo);
+    instance.host(newGameInfo);
+    launchResponse.complete(GameLaunchMessageBuilder.create()
+                                                   .defaultValues()
+                                                   .featuredMod(newGameInfo.featuredModName())
+                                                   .mapName(newGameInfo.map())
+                                                   .gameType(GameType.CUSTOM)
+                                                   .get());
+
+    verify(fafServerAccessor, times(2)).requestHostGame(newGameInfo);
+    verify(iceAdapter).start(anyInt(), anyBoolean());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(notificationService, never()).addImmediateErrorNotification(any(), anyString());
   }
 
   @Test

@@ -38,6 +38,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -69,6 +71,9 @@ public class NativeIceAdapter implements IceAdapter {
   private static final int MAX_FIELD_BYTES = 16 * 1024 * 1024;
   private static final int MAX_FRAME_BYTES = 16 * 1024 * 1024;
   private static final int MAX_ARGS = 1024;
+  // Messages waiting for the game to read them. A lobby sends far fewer; a game that stops reading has its connection
+  // closed instead of the client holding everything sent to it.
+  static final int MAX_QUEUED_MESSAGES = 1024;
 
   private final PlayerService playerService;
   private final FafServerAccessor fafServerAccessor;
@@ -78,7 +83,8 @@ public class NativeIceAdapter implements IceAdapter {
   private final GameFullNotifier gameFullNotifier;
 
   private final Object sendLock = new Object();
-  // Counts start and stop calls: a port bound or a connection made for an earlier one is closed, not used.
+  // Counts start and stop calls, so each start has its own value: a port bound or a connection made for an earlier
+  // one is closed, not used.
   private final AtomicInteger generation = new AtomicInteger();
   // Guarded by sendLock: whether the game of the current start has connected. Only that first connection is served.
   private boolean gameConnected;
@@ -153,7 +159,7 @@ public class NativeIceAdapter implements IceAdapter {
     stop();
     int startGeneration;
     synchronized (sendLock) {
-      startGeneration = generation.get();
+      startGeneration = generation.incrementAndGet();
       this.forceRelay = forceRelay;
       // A game's TURN credentials are its own: until setIceServers gives this game's, the game gets none.
       iceServersJson = "[]";
@@ -163,21 +169,38 @@ public class NativeIceAdapter implements IceAdapter {
     return TcpServer.create()
                     .bindAddress(() -> new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                     .doOnBound(bound -> {
+                      DisposableServer replaced;
                       synchronized (sendLock) {
-                        if (startGeneration == generation.get()) {
+                        if (startGeneration != generation.get()) {
+                          replaced = bound;
+                        } else {
+                          replaced = server;
                           server = bound;
                           log.info("Native network: GPGNet on port {} for game {}", bound.port(), gameId);
-                          return;
                         }
                       }
-                      log.debug("Native network: closing GPGNet port {} of game {}, stopped while it opened", bound.port(), gameId);
-                      bound.dispose();
+                      if (replaced != null) {
+                        log.debug("Native network: closing GPGNet port {}, opened for a start that was stopped", replaced.port());
+                        replaced.dispose();
+                      }
                     })
                     .doOnUnbound(bound -> log.debug("Native network: GPGNet port {} closed", bound.port()))
                     .handle((inbound, outbound) -> serveGame(inbound, outbound, startGeneration))
                     .bind()
-                    .map(DisposableServer::port)
+                    .flatMap(bound -> startGeneration == generation.get()
+                        ? Mono.just(bound.port())
+                        : Mono.error(new StoppedWhileOpeningException(gameId, bound.port())))
                     .toFuture();
+  }
+
+  /** The start was stopped, or replaced by another one, while its port opened; that port is closed again. */
+  static final class StoppedWhileOpeningException extends CancellationException {
+    final int port;
+
+    StoppedWhileOpeningException(int gameId, int port) {
+      super("Native network for game " + gameId + " was stopped while its GPGNet port opened");
+      this.port = port;
+    }
   }
 
   @Override
@@ -221,7 +244,7 @@ public class NativeIceAdapter implements IceAdapter {
    * no other program on the machine can take the game's place.
    */
   private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, int startGeneration) {
-    Sinks.Many<byte[]> toThisGame = Sinks.many().unicast().onBackpressureBuffer();
+    Sinks.Many<byte[]> toThisGame = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(MAX_QUEUED_MESSAGES));
     synchronized (sendLock) {
       if (startGeneration != generation.get() || gameConnected) {
         log.warn("Native network: refusing another GPGNet connection; the game is already connected");
@@ -234,7 +257,8 @@ public class NativeIceAdapter implements IceAdapter {
     Mono<Void> fromGame = inbound.withConnection(connection -> {
                                    boolean stopped;
                                    synchronized (sendLock) {
-                                     stopped = startGeneration != generation.get();
+                                     // Also closed when its messages overflowed before the connection was known here.
+                                     stopped = startGeneration != generation.get() || !Objects.equals(toGame, toThisGame);
                                      if (!stopped) {
                                        gameConnection = connection;
                                      }
@@ -285,14 +309,23 @@ public class NativeIceAdapter implements IceAdapter {
 
   private void send(String command, Object... args) {
     byte[] frame = encode(command, args);
+    Connection notReading = null;
     synchronized (sendLock) {
       if (!active || toGame == null) {
         return;
       }
       Sinks.EmitResult result = toGame.tryEmitNext(frame);
-      if (result.isFailure()) {
+      if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
+        log.warn("Native network: the game hasn't read its last {} messages; closing GPGNet", MAX_QUEUED_MESSAGES);
+        toGame = null;
+        notReading = gameConnection;
+        gameConnection = null;
+      } else if (result.isFailure()) {
         log.warn("Native network: unable to send {} to the game: {}", command, result);
       }
+    }
+    if (notReading != null) {
+      notReading.dispose();
     }
   }
 

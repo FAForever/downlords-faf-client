@@ -23,16 +23,22 @@ import org.mockito.Mock;
 
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -395,12 +401,67 @@ public class NativeIceAdapterTest extends ServiceTest {
   }
 
   @Test
-  public void testStopClosesThePortEvenWhileItOpens() throws Exception {
-    java.util.concurrent.CompletableFuture<Integer> opening = instance.start(2004, false);
+  public void testStopWhileThePortOpensFailsTheStartAndClosesThePort() throws Exception {
+    CompletableFuture<Integer> opening = instance.start(2004, false);
     instance.stop();
-    int port = opening.get();
 
-    assertThrows(java.net.ConnectException.class, () -> {
+    NativeIceAdapter.StoppedWhileOpeningException stopped =
+        assertInstanceOf(NativeIceAdapter.StoppedWhileOpeningException.class, failureOf(opening));
+    assertPortCloses(stopped.port);
+  }
+
+  @Test
+  public void testOverlappingStartsLeaveOnlyTheLastPortOpen() throws Exception {
+    game.close();
+    CompletableFuture<Integer> earlier = instance.start(2005, false);
+    CompletableFuture<Integer> later = instance.start(2006, false);
+
+    int port = later.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+    // The earlier start either failed while its port opened, or opened it before the later start closed it.
+    Throwable earlierFailure = failureOf(earlier);
+    int earlierPort = earlierFailure == null
+        ? earlier.join()
+        : assertInstanceOf(NativeIceAdapter.StoppedWhileOpeningException.class, earlierFailure).port;
+    assertPortCloses(earlierPort);
+
+    game = new Socket(InetAddress.getLoopbackAddress(), port);
+    fromClient = new DataInputStream(game.getInputStream());
+    sendFromGame("GameState", "Idle");
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+  }
+
+  @Test
+  public void testAGameThatStopsReadingHasItsConnectionClosed() throws Exception {
+    gameConnected();
+    String bigMessage = "x".repeat(8 * 1024);
+    // Far more than the queue and the socket buffers hold together, none of it read.
+    int sent = 5 * NativeIceAdapter.MAX_QUEUED_MESSAGES;
+    for (int i = 0; i < sent; i++) {
+      instance.iceMsg(9, bigMessage);
+    }
+
+    long received = 0;
+    game.setSoTimeout(WAIT_MILLIS);
+    InputStream in = game.getInputStream();
+    byte[] buffer = new byte[64 * 1024];
+    try {
+      for (int read; (read = in.read(buffer)) >= 0; ) {
+        received += read;
+      }
+    } catch (SocketException e) {
+      // Closed with unread data: Windows resets the connection instead of ending it.
+    }
+    assertTrue(received < (long) sent * bigMessage.length(), "received " + received + " bytes");
+  }
+
+  /** How the start ended: its exception as thrown, or null when it succeeded. */
+  private static Throwable failureOf(CompletableFuture<Integer> start) throws Exception {
+    return start.handle((_, error) -> error).get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+  }
+
+  /** Connecting to this port is refused within a second. */
+  private static void assertPortCloses(int port) {
+    assertThrows(ConnectException.class, () -> {
       for (int i = 0; i < 50; i++) {
         try (Socket late = new Socket(InetAddress.getLoopbackAddress(), port)) {
           Thread.sleep(20);

@@ -27,6 +27,8 @@ public class RebuiltEngineExecutable {
   public final String BUILT_IN_NETWORK_KEY = "ScfaNativeNetwork";
   public final String BUILT_IN_NETWORK_GPGNET = "gpgnet";
   private final int RT_VERSION = 16;
+  // A version resource node's length, value length and type, before its key.
+  private final int NODE_HEADER_BYTES = 6;
   // Far above any version resource; a resource section larger than this isn't read.
   private final int MAX_RESOURCE_SECTION_BYTES = 16 * 1024 * 1024;
 
@@ -112,13 +114,13 @@ public class RebuiltEngineExecutable {
    */
   private Optional<String> findString(ByteBuffer versionInfo, String wanted) {
     for (int fileInfo = firstChild(versionInfo, 0); fileInfo < end(versionInfo, 0); fileInfo = next(versionInfo, fileInfo)) {
-      if (!key(versionInfo, fileInfo).equals("StringFileInfo")) {
+      if (!"StringFileInfo".equals(key(versionInfo, fileInfo))) {
         continue;
       }
       for (int table = firstChild(versionInfo, fileInfo); table < end(versionInfo, fileInfo); table = next(versionInfo, table)) {
         for (int string = firstChild(versionInfo, table); string < end(versionInfo, table); string = next(versionInfo, string)) {
-          if (key(versionInfo, string).equals(wanted)) {
-            return Optional.of(text(versionInfo, valueStart(versionInfo, string), Short.toUnsignedInt(versionInfo.getShort(string + 2))));
+          if (wanted.equals(key(versionInfo, string))) {
+            return Optional.of(value(versionInfo, string));
           }
         }
       }
@@ -126,12 +128,35 @@ public class RebuiltEngineExecutable {
     return Optional.empty();
   }
 
+  /**
+   * A node's key, or null when the node is shorter than its header or its key doesn't end inside the node: the scan
+   * never reads past the node's declared length.
+   */
   private String key(ByteBuffer versionInfo, int node) {
-    return text(versionInfo, node + 6, Integer.MAX_VALUE);
+    int keyStart = node + NODE_HEADER_BYTES;
+    int nodeEnd = end(versionInfo, node);
+    StringBuilder key = new StringBuilder();
+    for (int i = keyStart; i + 1 < nodeEnd; i += 2) {
+      char c = versionInfo.getChar(i);
+      if (c == 0) {
+        return key.toString();
+      }
+      key.append(c);
+    }
+    return null;
   }
 
+  /** Where a node's value starts, after its key; past the node's end when the node has no valid key. */
   private int valueStart(ByteBuffer versionInfo, int node) {
-    return align(node + 6 + (key(versionInfo, node).length() + 1) * 2);
+    String key = key(versionInfo, node);
+    return key == null ? end(versionInfo, node) : align(node + NODE_HEADER_BYTES + (key.length() + 1) * 2);
+  }
+
+  /** A string node's value, read no further than its declared value length or the node's end. */
+  private String value(ByteBuffer versionInfo, int node) {
+    int start = valueStart(versionInfo, node);
+    int charsInNode = Math.max(0, (end(versionInfo, node) - start) / 2);
+    return text(versionInfo, start, Math.min(Short.toUnsignedInt(versionInfo.getShort(node + 2)), charsInNode));
   }
 
   private int firstChild(ByteBuffer versionInfo, int node) {
@@ -144,9 +169,10 @@ public class RebuiltEngineExecutable {
     return Math.min(node + Short.toUnsignedInt(versionInfo.getShort(node)), versionInfo.limit());
   }
 
+  /** The next sibling; a node shorter than its own header ends the walk, as its length can't be trusted. */
   private int next(ByteBuffer versionInfo, int node) {
     int length = Short.toUnsignedInt(versionInfo.getShort(node));
-    return length == 0 ? versionInfo.limit() : align(node + length);
+    return length < NODE_HEADER_BYTES ? versionInfo.limit() : align(node + length);
   }
 
   private String text(ByteBuffer versionInfo, int offset, int maxChars) {

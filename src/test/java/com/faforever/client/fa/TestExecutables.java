@@ -74,6 +74,28 @@ public final class TestExecutables {
   }
 
   /**
+   * An exe whose built-in network string declares only this many bytes, so its key runs past the node's end into
+   * what follows.
+   */
+  public static Path writeKeyPastItsNode(Path file, String productName, int declaredLength) throws IOException {
+    byte[] string = string(KEY, productName);
+    ByteBuffer.wrap(string).order(ByteOrder.LITTLE_ENDIAN).putShort(0, (short) declaredLength);
+    byte[] stringFileInfo = node("StringFileInfo", 1, new byte[0], 0, node("040904b0", 1, new byte[0], 0, string));
+    return write(file, true, resourceSection(RT_VERSION, node("VS_VERSION_INFO", 0, new byte[52], 52, stringFileInfo)));
+  }
+
+  /**
+   * An exe whose built-in network string holds "gpgn" with no terminating zero but declares a longer value, followed by
+   * a node whose header reads as "et" and a zero, so a read past the string's node would find "gpgnet".
+   */
+  public static Path writeValueRunningIntoNextNode(Path file) throws IOException {
+    byte[] string = node(KEY, 1, "gpgn".getBytes(StandardCharsets.UTF_16LE), VALUE.length() + 1);
+    byte[] next = {'e', 0, 't', 0, 0, 0, 0, 0};
+    byte[] stringFileInfo = node("StringFileInfo", 1, new byte[0], 0, node("040904b0", 1, new byte[0], 0, string, next));
+    return write(file, true, resourceSection(RT_VERSION, node("VS_VERSION_INFO", 0, new byte[52], 52, stringFileInfo)));
+  }
+
+  /**
    * An exe whose version resource is declared `cut` bytes shorter than it was written, so its last string runs to the
    * end of the data.
    */

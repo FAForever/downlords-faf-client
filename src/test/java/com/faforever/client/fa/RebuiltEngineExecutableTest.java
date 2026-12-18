@@ -73,6 +73,23 @@ public class RebuiltEngineExecutableTest {
   }
 
   @Test
+  public void testKeyRunningPastItsNodeIsNotMatched() throws Exception {
+    // The node's length ends three characters into its key; the rest of the key and the value follow it.
+    Path executable = TestExecutables.writeKeyPastItsNode(tempDirectory.resolve("ForgedAlliance.exe"), VALUE, 12);
+
+    assertEquals(Optional.empty(), RebuiltEngineExecutable.readVersionString(executable, KEY));
+    assertFalse(RebuiltEngineExecutable.takesBuiltInNetwork(executable));
+  }
+
+  @Test
+  public void testAValueIsNotReadPastItsNode() throws Exception {
+    Path executable = TestExecutables.writeValueRunningIntoNextNode(tempDirectory.resolve("ForgedAlliance.exe"));
+
+    assertEquals(Optional.of("gpgn"), RebuiltEngineExecutable.readVersionString(executable, KEY));
+    assertFalse(RebuiltEngineExecutable.takesBuiltInNetwork(executable));
+  }
+
+  @Test
   public void testVersionInfoEndingInsideTheValue() throws Exception {
     // The value is followed by its terminating zero and two bytes of padding; 6 bytes less also drops its
     // last character.
