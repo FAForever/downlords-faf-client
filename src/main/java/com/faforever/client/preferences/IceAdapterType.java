@@ -9,7 +9,12 @@ import lombok.RequiredArgsConstructor;
 public enum IceAdapterType {
   @JsonEnumDefaultValue
   JAVA("settings.fa.iceAdapterType.java"),
-  JUICE("settings.fa.iceAdapterType.juice");
+  JUICE("settings.fa.iceAdapterType.juice"),
+  /**
+   * No adapter: the game runs its own peer links and the client serves GPGNet. Only the rebuilt engine can; with any
+   * other exe the client starts the Java adapter.
+   */
+  BUILT_IN("settings.fa.iceAdapterType.builtIn");
 
   private final String i18nKey;
 }

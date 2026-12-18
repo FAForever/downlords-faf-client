@@ -50,6 +50,10 @@ public class ForgedAllianceLaunchService {
   }
 
   public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort) {
+    return launchOnlineGame(gameParameters, gpgPort, replayPort, List.of());
+  }
+
+  public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs) {
     PlayerInfo currentPlayer = playerService.getCurrentPlayer();
 
     Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(currentPlayer.getLeaderboardRatings()).map(
@@ -73,6 +77,7 @@ public class ForgedAllianceLaunchService {
                                                                 .numberOfGames(currentPlayer.getNumberOfGames())
                                                                 .mean(mean)
                                                                 .localGpgPort(gpgPort)
+                                                                .networkArgs(networkArgs)
                                                                 .localReplayPort(replayPort)
                                                                 .deviation(deviation)
                                                                 .logFile(loggingService.getNewGameLogFile(uid));

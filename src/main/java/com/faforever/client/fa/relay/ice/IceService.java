@@ -81,7 +81,8 @@ public class IceService {
 
   private IceAdapterArtifactConfig getArtifactConfig() {
     return switch (getEffectiveIceAdapterType()) {
-      case JAVA -> new IceAdapterArtifactConfig(
+      // The effective type is never BUILT_IN: when the game can't run its own network, the Java adapter starts.
+      case JAVA, BUILT_IN -> new IceAdapterArtifactConfig(
           clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
           clientProperties.getIceAdapter().getQueryReleasesUrl(),
           clientProperties.getIceAdapter().getDownloadUrlFormats(),

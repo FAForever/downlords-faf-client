@@ -328,7 +328,7 @@ public class SettingsController extends NodeController<Node> {
         .bindBidirectional(forgedAlliancePrefs.showIceAdapterDebugWindow());
     if (isJuiceSupported()) {
       showIceAdapterDebugWindowToggle.disableProperty()
-          .bind(Bindings.equal(IceAdapterType.JUICE, forgedAlliancePrefs.iceAdapterTypeProperty()));
+          .bind(Bindings.notEqual(IceAdapterType.JAVA, forgedAlliancePrefs.iceAdapterTypeProperty()));
     } else {
       showIceAdapterDebugWindowToggle.setDisable(false);
     }
