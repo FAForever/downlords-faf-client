@@ -139,25 +139,56 @@ public class GameRunner implements InitializingBean {
 
   private CompletableFuture<Void> matchmakerFuture;
   private CompletableFuture<Void> customGameFuture;
-  private boolean gameKilled;
+  private volatile boolean gameKilled;
   // Set from a launch response until that game is over. Launch requests aren't exclusive while they wait for the
   // server: two host or join requests get the same response, and a matchmaker match or a late answer to an earlier
   // request can arrive while another game is starting or running. The game and its network start once: a second start
   // would replace the first game's network choice and close its connection.
   private final AtomicBoolean launching = new AtomicBoolean();
-  // The launch whose game process doesn't exist yet, so that it can be ended before the next one starts.
+  // The launch whose game the client hasn't taken over as running yet, so that it can still be ended.
   private volatile PendingLaunch pendingLaunch;
 
   /**
-   * What a launch waits for before it starts the game, the start of its networks within that, and the end of the whole
-   * launch, its cleanup included.
+   * A launch until its game is known as running: what it waits for before it starts the game, and the end of the whole
+   * launch, its cleanup included. Ending it is checked when the game would start, so it holds whatever has completed.
    */
-  private record PendingLaunch(CompletableFuture<Void> ready, CompletableFuture<Void> networksStarted,
-                               CompletableFuture<Void> finished) {
+  private static final class PendingLaunch {
+    private final CompletableFuture<Void> ready = new CompletableFuture<>();
+    private final CompletableFuture<Void> networksStarted;
+    private final CompletableFuture<Void> finished;
+    // Guarded by this.
+    private Throwable endedBy;
+    private Process game;
 
-    /** Fails the launch once both network starts have settled, so a later launch can't overlap them. */
-    void endOnceNetworksSettle(Throwable failure) {
-      networksStarted.whenComplete((_, _) -> ready.completeExceptionally(failure));
+    PendingLaunch(CompletableFuture<Void> networksStarted, CompletableFuture<Void> finished) {
+      this.networksStarted = networksStarted;
+      this.finished = finished;
+    }
+
+    /**
+     * Fails the launch once both network starts have settled, so a later launch can't overlap them, and its game
+     * doesn't start; or, when that game has just started, stops it.
+     */
+    synchronized void end(Throwable reason, Runnable beforeStoppingGame) {
+      if (endedBy != null) {
+        return;
+      }
+      endedBy = reason;
+      if (game != null) {
+        beforeStoppingGame.run();
+        game.destroy();
+      } else {
+        networksStarted.whenComplete((_, _) -> ready.completeExceptionally(reason));
+      }
+    }
+
+    /** Starts the game, unless the launch was ended; ending it from now on stops that game. */
+    synchronized Process startGame(Supplier<Process> start) {
+      if (endedBy != null) {
+        throw new CancellationException(endedBy.getMessage());
+      }
+      game = start.get();
+      return game;
     }
   }
 
@@ -251,35 +282,34 @@ public class GameRunner implements InitializingBean {
                                                                                   () -> startIceAdapter(uid));
 
     CompletableFuture<Void> networksStarted = CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture);
-    CompletableFuture<Void> ready = new CompletableFuture<>();
-    CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, networksStarted).whenComplete((_, failure) -> {
-      if (failure == null) {
-        ready.complete(null);
-      } else {
-        ready.completeExceptionally(failure);
-      }
-    });
-    PendingLaunch pending = new PendingLaunch(ready, networksStarted, finished);
+    PendingLaunch pending = new PendingLaunch(networksStarted, finished);
+    pendingLaunch = pending;
+    CompletableFuture<Void> ready = pending.ready;
+    CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
+                     .whenComplete((_, failure) -> {
+                       if (failure == null) {
+                         ready.complete(null);
+                       } else {
+                         ready.completeExceptionally(failure);
+                       }
+                     });
     // A failed network start ends the launch without waiting for the map download.
     networksStarted.whenComplete((_, failure) -> {
       if (failure != null) {
-        pending.endOnceNetworksSettle(failure);
+        pending.end(failure, () -> gameKilled = true);
       }
     });
-    pendingLaunch = pending;
 
-    return ready.whenComplete((_, _) -> {
-                  if (pendingLaunch == pending) {
-                    pendingLaunch = null;
-                  }
-                })
-                .thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
-                .thenApply(parameters -> launchOnlineGame(parameters, runIceAdapterFuture.join(),
-                                                          runReplayServerFuture.join()))
+    return ready.thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
+                .thenApply(parameters -> pending.startGame(
+                    () -> launchOnlineGame(parameters, runIceAdapterFuture.join(), runReplayServerFuture.join())))
                 .whenCompleteAsync((process, _) -> {
                   if (process != null) {
                     this.process.set(process);
                     runningGameId.set(uid);
+                  }
+                  if (pendingLaunch == pending) {
+                    pendingLaunch = null;
                   }
                 }, fxApplicationThreadExecutor)
                 .thenCompose(Process::onExit)
@@ -296,8 +326,8 @@ public class GameRunner implements InitializingBean {
   }
 
   /**
-   * Ends a launch that hasn't started its game yet, when another game replaces it or the server ends it. Completes when
-   * that launch is over, its cleanup included.
+   * Ends a launch whose game isn't known as running yet, when another game replaces it, the server ends it or the
+   * matchmaker search is cancelled. Completes when that launch is over, its network starts and cleanup included.
    */
   private CompletableFuture<Void> endPendingLaunch(String reason) {
     PendingLaunch pending = pendingLaunch;
@@ -305,8 +335,9 @@ public class GameRunner implements InitializingBean {
       return completedFuture(null);
     }
     log.info("Ending the game launch that hasn't started its game: {}", reason);
-    pending.endOnceNetworksSettle(new CancellationException(reason));
-    return pending.finished();
+    // A game it has just started is stopped as killed, so its exit isn't reported as a crash.
+    pending.end(new CancellationException(reason), () -> gameKilled = true);
+    return pending.finished;
   }
 
   @VisibleForTesting
@@ -484,6 +515,8 @@ public class GameRunner implements InitializingBean {
                 new ServerNotification(i18n.get("matchmaker.cancelled.title"), i18n.get("matchmaker.cancelled"),
                                        Severity.INFO));
             killGame();
+          } else {
+            endPendingLaunch("the matchmaker search was cancelled");
           }
         } else if (throwable instanceof GameAlreadyStartingException) {
           log.info("Matchmade game not started: {}", throwable.getMessage());

@@ -77,6 +77,9 @@ class BuiltInNetworkProxy implements IceAdapterApi {
   private final ObjectMapper objectMapper;
 
   private final Object sendLock = new Object();
+  // Taken before sendLock. Handling one game message and a start or stop exclude each other, so a message that passed
+  // its start check is handled in full before that start ends.
+  private final Object dispatchLock = new Object();
   // Counts start and stop calls, so each start has its own value: a port bound or a connection made for an earlier
   // one is closed, not used.
   private final AtomicInteger generation = new AtomicInteger();
@@ -99,17 +102,19 @@ class BuiltInNetworkProxy implements IceAdapterApi {
    * is stopped, or replaced by another, while its port opens fails with {@link StoppedWhileOpeningException}.
    */
   CompletableFuture<Integer> start(int gameId, boolean forceRelay, IceAdapterCallbacks callbacks) {
-    quit();
     int startGeneration;
-    synchronized (sendLock) {
-      startGeneration = generation.incrementAndGet();
-      this.forceRelay = forceRelay;
-      // A game's TURN credentials are its own: until setIceServers gives this game's, the game gets none.
-      iceServersJson = "[]";
-      gameConnected = false;
-      inLobby = false;
-      untilLobby.clear();
-      active = true;
+    synchronized (dispatchLock) {
+      quit();
+      synchronized (sendLock) {
+        startGeneration = generation.incrementAndGet();
+        this.forceRelay = forceRelay;
+        // A game's TURN credentials are its own: until setIceServers gives this game's, the game gets none.
+        iceServersJson = "[]";
+        gameConnected = false;
+        inLobby = false;
+        untilLobby.clear();
+        active = true;
+      }
     }
     return TcpServer.create()
                     .bindAddress(() -> new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
@@ -158,18 +163,20 @@ class BuiltInNetworkProxy implements IceAdapterApi {
   public void quit() {
     Connection connection;
     DisposableServer openServer;
-    synchronized (sendLock) {
-      generation.incrementAndGet();
-      active = false;
-      untilLobby.clear();
-      if (toGame != null) {
-        toGame.tryEmitComplete();
-        toGame = null;
+    synchronized (dispatchLock) {
+      synchronized (sendLock) {
+        generation.incrementAndGet();
+        active = false;
+        untilLobby.clear();
+        if (toGame != null) {
+          toGame.tryEmitComplete();
+          toGame = null;
+        }
+        connection = gameConnection;
+        gameConnection = null;
+        openServer = server;
+        server = null;
       }
-      connection = gameConnection;
-      gameConnection = null;
-      openServer = server;
-      server = null;
     }
     if (connection != null) {
       connection.dispose();
@@ -299,20 +306,22 @@ class BuiltInNetworkProxy implements IceAdapterApi {
    * here is logged, not passed on: it would end the game's GPGNet connection.
    */
   private void onMessageFromGame(GpgGameOutboundMessage message, IceAdapterCallbacks callbacks, int startGeneration) {
-    if (startGeneration != generation.get()) {
-      log.debug("Built-in network: dropping {} from the game of an earlier start", message.getCommand());
-      return;
-    }
-    try {
-      if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Idle")) {
-        sendLobbySetup(startGeneration);
-      } else if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Lobby")) {
-        enterLobby(startGeneration);
+    synchronized (dispatchLock) {
+      if (startGeneration != generation.get()) {
+        log.debug("Built-in network: dropping {} from the game of an earlier start", message.getCommand());
+        return;
       }
-      // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
-      callbacks.onGpgNetMessageReceived(message.getCommand(), message.getArgs());
-    } catch (RuntimeException e) {
-      log.warn("Built-in network: unable to handle {} from the game", message.getCommand(), e);
+      try {
+        if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Idle")) {
+          sendLobbySetup(startGeneration);
+        } else if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Lobby")) {
+          enterLobby(startGeneration);
+        }
+        // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
+        callbacks.onGpgNetMessageReceived(message.getCommand(), message.getArgs());
+      } catch (RuntimeException e) {
+        log.warn("Built-in network: unable to handle {} from the game", message.getCommand(), e);
+      }
     }
   }
 

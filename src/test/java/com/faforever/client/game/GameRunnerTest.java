@@ -55,6 +55,7 @@ import org.junit.jupiter.api.Timeout;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -62,6 +63,7 @@ import reactor.core.publisher.Mono;
 import reactor.test.publisher.TestPublisher;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -87,6 +89,7 @@ import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -334,19 +337,94 @@ public class GameRunnerTest extends ServiceTest {
     mockHostGame(newGameInfo);
     doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
                                                                                      .submitFutureTask(anyString(), any());
-    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
     CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
     when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting).thenReturn(completedFuture(GPG_PORT));
-    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).mapName("slow_map").get());
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).get());
 
     instance.host(newGameInfo);
     verify(fafServerAccessor, never()).requestHostGame(any());
     networkStarting.complete(GPG_PORT);
 
-    verify(fafServerAccessor).notifyGameEnded();
-    verify(fafServerAccessor).requestHostGame(newGameInfo);
+    InOrder inOrder = inOrder(iceAdapter, fafServerAccessor);
+    inOrder.verify(iceAdapter).stop();
+    inOrder.verify(fafServerAccessor).notifyGameEnded();
+    inOrder.verify(fafServerAccessor).requestHostGame(newGameInfo);
     verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
     verify(notificationService, never()).addImmediateErrorNotification(any(), anyString());
+  }
+
+  @Test
+  public void aJoinRequestWaitsForTheNetworkStartOfTheLaunchItReplaces() throws Exception {
+    GameInfo game = GameInfoBuilder.create().defaultValues().get();
+    mockJoinGame(game);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting).thenReturn(completedFuture(GPG_PORT));
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).get());
+
+    instance.join(game);
+    verify(fafServerAccessor, never()).requestJoinGame(anyInt(), any());
+    networkStarting.complete(GPG_PORT);
+
+    InOrder inOrder = inOrder(iceAdapter, fafServerAccessor);
+    inOrder.verify(iceAdapter).stop();
+    inOrder.verify(fafServerAccessor).notifyGameEnded();
+    inOrder.verify(fafServerAccessor).requestJoinGame(game.getId(), null);
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aGameReplacedJustAfterItStartedIsStoppedWithoutACrashReport() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture).thenReturn(new CompletableFuture<>());
+    // The client takes the started game over as running only on the FX thread, which waits here.
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).get());
+
+    instance.host(newGameInfo);
+    verify(process).destroy();
+    when(process.exitValue()).thenReturn(1);
+    exitFuture.complete(process);
+    while (!waitingForFx.isEmpty()) {
+      waitingForFx.removeFirst().run();
+    }
+
+    verify(notificationService, never()).addNotification(any(ImmediateNotification.class));
+    verify(fafServerAccessor).requestHostGame(newGameInfo);
+  }
+
+  @Test
+  public void aKillBeforeTheGameIsKnownAsRunningStopsTheGame() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    // The client takes the started game over as running only on the FX thread, which waits here.
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.startOnlineGame(gameLaunchResponse);
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    verify(process).destroy();
+  }
+
+  @Test
+  public void cancellingTheMatchmakerEndsAMatchedLaunchThatHasntStartedItsGame() throws Exception {
+    GameLaunchResponse slowMap = GameLaunchMessageBuilder.create().defaultValues().mapName("slow_map").get();
+    mockMatchmakerGame(slowMap);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    instance.startSearchMatchmaker();
+
+    instance.stopSearchMatchmaker();
+
+    verify(iceAdapter).stop();
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
   }
 
   @Test
