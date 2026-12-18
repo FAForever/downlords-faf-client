@@ -571,6 +571,13 @@ public class GameRunner implements InitializingBean {
     }
   }
 
+  /** Settles once every game file update started so far has settled. */
+  private CompletableFuture<Void> gameFileUpdatesSettled() {
+    synchronized (fileUpdateLock) {
+      return lastFileUpdate.handle((_, _) -> null);
+    }
+  }
+
   private boolean customRequestInFlight() {
     CompletableFuture<Void> request = customGameFuture;
     return request != null && !request.isDone();
@@ -911,29 +918,31 @@ public class GameRunner implements InitializingBean {
       return;
     }
     slot.workSettled.complete(null);
-    CompletableFuture.supplyAsync(() -> slot.startGame(() -> forgedAllianceLaunchService.launchOfflineGame(null)))
-                     .whenCompleteAsync((process, _) -> {
-                       if (process != null) {
-                         this.process.set(process);
-                       }
-                     }, fxApplicationThreadExecutor)
-                     .thenCompose(Process::onExit)
-                     .thenAccept(this::handleTermination)
-                     .whenComplete((_, _) -> releaseSlot(slot))
-                     .exceptionally(throwable -> {
-                       throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
-                       if (throwable instanceof CancellationException) {
-                         log.info("Offline game launch ended before its game started: {}", throwable.getMessage());
-                         return null;
-                       }
-                       log.error("Launching offline game failed", throwable);
-                       if (throwable instanceof NotifiableException notifiableException) {
-                         notificationService.addErrorNotification(notifiableException);
-                       } else {
-                         notificationService.addImmediateErrorNotification(throwable, "tutorial.launchFailed");
-                       }
-                       return null;
-                     });
+    // It updates no files itself, but doesn't start while another update still writes them.
+    CompletableFuture<Process> launched = gameFileUpdatesSettled().thenApplyAsync(
+        _ -> slot.startGame(() -> forgedAllianceLaunchService.launchOfflineGame(null)));
+    launched.whenCompleteAsync((process, _) -> {
+              if (process != null) {
+                this.process.set(process);
+              }
+            }, fxApplicationThreadExecutor)
+            .thenCompose(Process::onExit)
+            .thenAccept(this::handleTermination)
+            .whenComplete((_, _) -> releaseSlot(slot))
+            .exceptionally(throwable -> {
+              throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
+              if (throwable instanceof CancellationException) {
+                log.info("Offline game launch ended before its game started: {}", throwable.getMessage());
+                return null;
+              }
+              log.error("Launching offline game failed", throwable);
+              if (throwable instanceof NotifiableException notifiableException) {
+                notificationService.addErrorNotification(notifiableException);
+              } else {
+                notificationService.addImmediateErrorNotification(throwable, "tutorial.launchFailed");
+              }
+              return null;
+            });
   }
 
   public Long getRunningProcessId() {

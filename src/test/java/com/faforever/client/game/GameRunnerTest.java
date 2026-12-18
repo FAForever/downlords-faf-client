@@ -90,11 +90,13 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1650,6 +1652,76 @@ public class GameRunnerTest extends ServiceTest {
 
     verify(featuredModService).updateFeaturedModToLatest("fafdevelop", false);
     assertTrue(second.isDone());
+  }
+
+  @Test
+  public void anOfflineGameAfterAHostRequestCancelledByAPasswordJoinWaitsForTheHostsUpdate() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().featuredModName("fafdevelop").get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Void> hostUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(hostUpdate);
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    StageHolder.setStage(mock(Stage.class));
+    when(uiService.loadFxml("theme/enter_password.fxml")).thenReturn(enterPasswordController);
+    instance.host(newGameInfo);
+    // The join stops at the password dialog, having cancelled the host request; the host's update goes on.
+    instance.join(GameInfoBuilder.create().defaultValues().passwordProtected(true).get());
+
+    instance.startOffline();
+    verify(forgedAllianceLaunchService, after(500).never()).launchOfflineGame(any());
+    hostUpdate.complete(null);
+
+    verify(forgedAllianceLaunchService, timeout(5000)).launchOfflineGame(null);
+    verify(fafServerAccessor, never()).requestHostGame(any());
+  }
+
+  @Test
+  public void anOfflineGameStartsOnceAnUpdateItWaitedForFails() throws Exception {
+    CompletableFuture<Void> update = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(update);
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    instance.updateGameFiles("faf");
+
+    instance.startOffline();
+    update.completeExceptionally(new IOException("update failed"));
+
+    verify(forgedAllianceLaunchService, timeout(5000)).launchOfflineGame(null);
+    verify(notificationService, never()).addImmediateErrorNotification(any(), eq("tutorial.launchFailed"));
+  }
+
+  @Test
+  public void aHostRequestWhileAnOfflineGameWaitsForAnUpdateReplacesIt() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Void> update = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(update)
+                                                                          .thenReturn(completedFuture(null));
+    instance.updateGameFiles("faf");
+    instance.startOffline();
+
+    instance.host(newGameInfo);
+    verify(fafServerAccessor, never()).requestHostGame(any());
+    update.complete(null);
+
+    verify(fafServerAccessor, timeout(5000)).requestHostGame(newGameInfo);
+    verify(forgedAllianceLaunchService, timeout(5000)).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT),
+                                                                         any());
+    verify(forgedAllianceLaunchService, never()).launchOfflineGame(any());
+  }
+
+  @Test
+  public void anOfflineGameStartsWithNoUpdateRunningAndASecondStartIsRefused() throws Exception {
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+
+    instance.startOffline();
+    instance.startOffline();
+
+    verify(forgedAllianceLaunchService, timeout(5000)).launchOfflineGame(null);
+    verify(forgedAllianceLaunchService, after(500).times(1)).launchOfflineGame(any());
+    verify(notificationService).addImmediateWarnNotification("game.gameRunning");
   }
 
   @Test
