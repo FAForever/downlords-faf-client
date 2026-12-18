@@ -336,8 +336,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
 
     instance.connectToPeer("other", 9, true);
 
-    game.setSoTimeout(WAIT_MILLIS);
-    assertEquals(-1, fromClient.read());
+    assertClosed(game);
   }
 
   @Test
@@ -501,6 +500,16 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   /** How the start ended: its exception as thrown, or null when it succeeded. */
   private static Throwable failureOf(CompletableFuture<Integer> start) throws Exception {
     return start.handle((_, error) -> error).get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+  }
+
+  /** The connection ends without another message: a clean end, or a reset where unread data was dropped (Windows). */
+  private static void assertClosed(Socket socket) throws IOException {
+    socket.setSoTimeout(WAIT_MILLIS);
+    try {
+      assertEquals(-1, socket.getInputStream().read());
+    } catch (SocketException reset) {
+      // Closed with a reset instead of an end.
+    }
   }
 
   /** Connecting to this port is refused within a second. */

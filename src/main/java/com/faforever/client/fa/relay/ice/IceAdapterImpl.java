@@ -44,7 +44,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -62,6 +64,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
   private static final int CONNECTION_ATTEMPTS = 50;
   private static final int CONNECTION_ATTEMPT_DELAY_MILLIS = 250;
+  private static final int RECENT_GAME_TYPES = 8;
   private static final String ICE_ADAPTER_MAIN_CLASS = "com.faforever.iceadapter.IceAdapter";
 
   private static final Logger advancedLogger = LoggerFactory.getLogger("faf-ice-adapter-advanced");
@@ -84,6 +87,15 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   private final IceAdapterApi adapterProcessProxy = newIceAdapterProxy();
   // What the lobby server's messages go to: the adapter process, or the built-in network while the game runs its own.
   private volatile IceAdapterApi iceAdapterProxy = adapterProcessProxy;
+  private volatile int startedGameId;
+  // The game type of the last few launch responses by game id: a game's lobby gets its own response's mode, also when
+  // a response for another game, which GameRunner refuses while this one starts, came after it.
+  private final Map<Integer, GameType> recentGameTypes = Collections.synchronizedMap(new LinkedHashMap<>() {
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<Integer, GameType> eldest) {
+      return size() > RECENT_GAME_TYPES;
+    }
+  });
   /** AOT caches currently being recorded by a running ICE adapter, so only one run records each cache. */
   private final Set<Path> aotCachesInTraining = ConcurrentHashMap.newKeySet();
   private GameType gameType;
@@ -155,6 +167,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
       log.warn("The game can't run its own network, falling back to Java ICE adapter");
     }
 
+    startedGameId = gameId;
     if (effectiveType == IceAdapterType.BUILT_IN) {
       iceAdapterProxy = builtInNetwork;
       CompletableFuture<Integer> gpgPort = builtInNetwork.start(gameId, forceRelay, iceAdapterCallbacksFactory.getObject());
@@ -467,7 +480,7 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
 
   @VisibleForTesting
   void setLobbyInitMode() {
-    if (gameType == GameType.MATCHMAKER) {
+    if (recentGameTypes.getOrDefault(startedGameId, gameType) == GameType.MATCHMAKER) {
       iceAdapterProxy.setLobbyInitMode("auto");
     } else {
       iceAdapterProxy.setLobbyInitMode("normal");
@@ -504,9 +517,10 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   @VisibleForTesting
   void updateGameTypeFromGameInfo(GameLaunchResponse gameLaunchMessage) {
     gameType = gameLaunchMessage.getGameType();
+    recentGameTypes.put(gameLaunchMessage.getUid(), gameLaunchMessage.getGameType());
     // The built-in network started without waiting for a connection, possibly before this arrived; the game asks for
-    // its lobby only later.
-    if (iceAdapterProxy == builtInNetwork) {
+    // its lobby only later. A response for another game, which GameRunner refuses while this one starts, changes nothing.
+    if (iceAdapterProxy == builtInNetwork && gameLaunchMessage.getUid() == startedGameId) {
       setLobbyInitMode();
     }
   }

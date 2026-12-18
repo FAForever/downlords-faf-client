@@ -145,6 +145,21 @@ public class GameRunner implements InitializingBean {
   // request can arrive while another game is starting or running. The game and its network start once: a second start
   // would replace the first game's network choice and close its connection.
   private final AtomicBoolean launching = new AtomicBoolean();
+  // The launch whose game process doesn't exist yet, so that it can be ended before the next one starts.
+  private volatile PendingLaunch pendingLaunch;
+
+  /**
+   * What a launch waits for before it starts the game, the start of its networks within that, and the end of the whole
+   * launch, its cleanup included.
+   */
+  private record PendingLaunch(CompletableFuture<Void> ready, CompletableFuture<Void> networksStarted,
+                               CompletableFuture<Void> finished) {
+
+    /** Fails the launch once both network starts have settled, so a later launch can't overlap them. */
+    void endOnceNetworksSettle(Throwable failure) {
+      networksStarted.whenComplete((_, _) -> ready.completeExceptionally(failure));
+    }
+  }
 
   @Override
   public void afterPropertiesSet() {
@@ -204,17 +219,22 @@ public class GameRunner implements InitializingBean {
       log.info(refused.getMessage());
       return CompletableFuture.failedFuture(refused);
     }
+    CompletableFuture<Void> finished = new CompletableFuture<>();
     CompletableFuture<Void> game;
     try {
-      game = launchGame(gameLaunchResponse);
+      game = launchGame(gameLaunchResponse, finished);
     } catch (RuntimeException e) {
       launching.set(false);
+      finished.complete(null);
       throw e;
     }
-    return game.whenComplete((_, _) -> launching.set(false));
+    return game.whenComplete((_, _) -> {
+      launching.set(false);
+      finished.complete(null);
+    });
   }
 
-  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse) {
+  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse, CompletableFuture<Void> finished) {
     int uid = gameLaunchResponse.getUid();
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
@@ -230,27 +250,63 @@ public class GameRunner implements InitializingBean {
     CompletableFuture<Integer> runIceAdapterFuture = taskService.submitFutureTask("iceAdapter.connecting",
                                                                                   () -> startIceAdapter(uid));
 
-    return CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
-                            .thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
-                            .thenApply(parameters -> launchOnlineGame(parameters, runIceAdapterFuture.join(),
-                                                                      runReplayServerFuture.join()))
-                            .whenCompleteAsync((process, _) -> {
-                              if (process != null) {
-                                this.process.set(process);
-                                runningGameId.set(uid);
-                              }
-                            }, fxApplicationThreadExecutor)
-                            .thenCompose(Process::onExit)
-                            .thenAccept(this::handleTermination)
-                            .whenComplete((_, _) -> {
-                              iceAdapter.stop();
-                              replayServer.stop();
-                              fafServerAccessor.notifyGameEnded();
-                            })
-                            .whenCompleteAsync((_, _) -> {
-                              process.set(null);
-                              runningGameId.set(null);
-                            }, fxApplicationThreadExecutor);
+    CompletableFuture<Void> networksStarted = CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture);
+    CompletableFuture<Void> ready = new CompletableFuture<>();
+    CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, networksStarted).whenComplete((_, failure) -> {
+      if (failure == null) {
+        ready.complete(null);
+      } else {
+        ready.completeExceptionally(failure);
+      }
+    });
+    PendingLaunch pending = new PendingLaunch(ready, networksStarted, finished);
+    // A failed network start ends the launch without waiting for the map download.
+    networksStarted.whenComplete((_, failure) -> {
+      if (failure != null) {
+        pending.endOnceNetworksSettle(failure);
+      }
+    });
+    pendingLaunch = pending;
+
+    return ready.whenComplete((_, _) -> {
+                  if (pendingLaunch == pending) {
+                    pendingLaunch = null;
+                  }
+                })
+                .thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
+                .thenApply(parameters -> launchOnlineGame(parameters, runIceAdapterFuture.join(),
+                                                          runReplayServerFuture.join()))
+                .whenCompleteAsync((process, _) -> {
+                  if (process != null) {
+                    this.process.set(process);
+                    runningGameId.set(uid);
+                  }
+                }, fxApplicationThreadExecutor)
+                .thenCompose(Process::onExit)
+                .thenAccept(this::handleTermination)
+                .whenComplete((_, _) -> {
+                  iceAdapter.stop();
+                  replayServer.stop();
+                  fafServerAccessor.notifyGameEnded();
+                })
+                .whenCompleteAsync((_, _) -> {
+                  process.set(null);
+                  runningGameId.set(null);
+                }, fxApplicationThreadExecutor);
+  }
+
+  /**
+   * Ends a launch that hasn't started its game yet, when another game replaces it or the server ends it. Completes when
+   * that launch is over, its cleanup included.
+   */
+  private CompletableFuture<Void> endPendingLaunch(String reason) {
+    PendingLaunch pending = pendingLaunch;
+    if (pending == null) {
+      return completedFuture(null);
+    }
+    log.info("Ending the game launch that hasn't started its game: {}", reason);
+    pending.endOnceNetworksSettle(new CancellationException(reason));
+    return pending.finished();
   }
 
   @VisibleForTesting
@@ -290,11 +346,11 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
-    customGameFuture = prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(),
-                                                     newGameInfo.map(),
-                                                     () -> fafServerAccessor.requestHostGame(newGameInfo)
-                                                                            .orTimeout(2,
-                                                                                       TimeUnit.MINUTES)).exceptionally(
+    // The replaced launch is over, and the server told, before this game is asked for.
+    customGameFuture = endPendingLaunch("another game is being hosted").thenCompose(
+        _ -> prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(), newGameInfo.map(),
+                                           () -> fafServerAccessor.requestHostGame(newGameInfo)
+                                                                  .orTimeout(2, TimeUnit.MINUTES))).exceptionally(
         throwable -> {
           throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
           log.error("Game could not be hosted", throwable);
@@ -353,10 +409,11 @@ public class GameRunner implements InitializingBean {
     log.info("Joining game: '{}' ({})", game.getTitle(), game.getId());
 
     Set<String> simModUIds = game.getSimMods().keySet();
-    customGameFuture = prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(),
-                                                     () -> fafServerAccessor.requestJoinGame(game.getId(), password)
-                                                                            .orTimeout(2,
-                                                                                       TimeUnit.MINUTES)).exceptionally(
+    // The replaced launch is over, and the server told, before this game is asked for.
+    customGameFuture = endPendingLaunch("another game is being joined").thenCompose(
+        _ -> prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(),
+                                           () -> fafServerAccessor.requestJoinGame(game.getId(), password)
+                                                                  .orTimeout(2, TimeUnit.MINUTES))).exceptionally(
         throwable -> {
           switch (ConcurrentUtil.unwrapIfCompletionException(throwable)) {
             case GameJoinFailedException e ->
@@ -575,6 +632,8 @@ public class GameRunner implements InitializingBean {
       gameKilled = true;
       log.info("ForgedAlliance still running, destroying process");
       process.get().destroy();
+    } else {
+      endPendingLaunch("the game was ended before it started");
     }
   }
 

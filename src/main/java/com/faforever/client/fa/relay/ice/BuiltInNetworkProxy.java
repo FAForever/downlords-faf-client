@@ -273,7 +273,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
                                  })
                                  .receiveObject()
                                  .cast(GpgGameOutboundMessage.class)
-                                 .doOnNext(message -> onMessageFromGame(message, callbacks))
+                                 .doOnNext(message -> onMessageFromGame(message, callbacks, startGeneration))
                                  .doOnComplete(() -> log.info("Built-in network: the game closed GPGNet"))
                                  .doOnError(throwable -> {
                                    if (active) {
@@ -294,13 +294,20 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     return Mono.when(fromGame, outbound.sendByteArray(toThisGame.asFlux()).then());
   }
 
-  /** A failure here is logged, not passed on: it would end the game's GPGNet connection. */
-  private void onMessageFromGame(GpgGameOutboundMessage message, IceAdapterCallbacks callbacks) {
+  /**
+   * A message from the game of this start; once a newer start or a stop replaced it, the message is dropped. A failure
+   * here is logged, not passed on: it would end the game's GPGNet connection.
+   */
+  private void onMessageFromGame(GpgGameOutboundMessage message, IceAdapterCallbacks callbacks, int startGeneration) {
+    if (startGeneration != generation.get()) {
+      log.debug("Built-in network: dropping {} from the game of an earlier start", message.getCommand());
+      return;
+    }
     try {
       if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Idle")) {
-        sendLobbySetup();
+        sendLobbySetup(startGeneration);
       } else if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Lobby")) {
-        enterLobby();
+        enterLobby(startGeneration);
       }
       // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
       callbacks.onGpgNetMessageReceived(message.getCommand(), message.getArgs());
@@ -309,11 +316,25 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     }
   }
 
-  private void sendLobbySetup() {
+  private void sendLobbySetup(int startGeneration) {
     PlayerInfo player = playerService.getCurrentPlayer();
-    send("IceServers", iceServersJson);
     int initMode = autoLobby ? LOBBY_INIT_MODE_AUTO : LOBBY_INIT_MODE_NORMAL;
-    send("CreateLobby", initMode, ANY_GAME_PORT, player.getUsername(), player.getId(), NAT_TRAVERSAL_PROVIDER);
+    byte[] iceServers = encode("IceServers", iceServersJson);
+    byte[] createLobby = encode("CreateLobby", initMode, ANY_GAME_PORT, player.getUsername(), player.getId(),
+                                NAT_TRAVERSAL_PROVIDER);
+    Connection notReading = null;
+    synchronized (sendLock) {
+      if (startGeneration != generation.get() || !active || toGame == null) {
+        return;
+      }
+      notReading = emit("IceServers", iceServers);
+      if (toGame != null) {
+        notReading = emit("CreateLobby", createLobby);
+      }
+    }
+    if (notReading != null) {
+      notReading.dispose();
+    }
   }
 
   private void send(String command, Object... args) {
@@ -356,10 +377,10 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     }
   }
 
-  private void enterLobby() {
+  private void enterLobby(int startGeneration) {
     Connection notReading = null;
     synchronized (sendLock) {
-      if (inLobby) {
+      if (startGeneration != generation.get() || inLobby) {
         return;
       }
       inLobby = true;

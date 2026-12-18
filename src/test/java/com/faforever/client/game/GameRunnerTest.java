@@ -63,6 +63,7 @@ import reactor.test.publisher.TestPublisher;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -287,6 +288,79 @@ public class GameRunnerTest extends ServiceTest {
 
     verify(iceAdapter, times(2)).start(anyInt(), anyBoolean());
     verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aFailedNetworkStartEndsTheLaunchWithoutWaitingForTheMap() throws Exception {
+    GameLaunchResponse slowMap = GameLaunchMessageBuilder.create().defaultValues().mapName("slow_map").get();
+    mockStartGameProcess(slowMap);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(CompletableFuture.failedFuture(new IOException("no port")))
+                                                  .thenReturn(completedFuture(GPG_PORT));
+
+    CompletableFuture<Void> failed = instance.startOnlineGame(slowMap);
+
+    assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS));
+    verify(iceAdapter).stop();
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().mapName(null).get());
+    verify(iceAdapter, times(2)).start(anyInt(), anyBoolean());
+  }
+
+  @Test
+  public void aNewHostRequestEndsALaunchThatHasntStartedItsGame() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    CompletableFuture<Void> waiting =
+        instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).mapName("slow_map").get());
+
+    instance.host(newGameInfo);
+
+    ExecutionException ended = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+    assertInstanceOf(CancellationException.class, ended.getCause());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void aHostRequestWaitsForTheNetworkStartOfTheLaunchItReplaces() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    CompletableFuture<Integer> networkStarting = new CompletableFuture<>();
+    when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(networkStarting).thenReturn(completedFuture(GPG_PORT));
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().uid(7).mapName("slow_map").get());
+
+    instance.host(newGameInfo);
+    verify(fafServerAccessor, never()).requestHostGame(any());
+    networkStarting.complete(GPG_PORT);
+
+    verify(fafServerAccessor).notifyGameEnded();
+    verify(fafServerAccessor).requestHostGame(newGameInfo);
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), any());
+    verify(notificationService, never()).addImmediateErrorNotification(any(), anyString());
+  }
+
+  @Test
+  public void theServerEndingALaunchThatHasntStartedItsGameEndsIt() throws Exception {
+    GameLaunchResponse slowMap = GameLaunchMessageBuilder.create().defaultValues().mapName("slow_map").get();
+    mockStartGameProcess(slowMap);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<?>>>getArgument(1).get()).when(taskService)
+                                                                                     .submitFutureTask(anyString(), any());
+    when(mapService.downloadIfNecessary("slow_map")).thenReturn(Mono.never());
+    CompletableFuture<Void> waiting = instance.startOnlineGame(slowMap);
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    ExecutionException ended = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+    assertInstanceOf(CancellationException.class, ended.getCause());
+    verify(iceAdapter).stop();
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), any());
   }
 
   @Test
