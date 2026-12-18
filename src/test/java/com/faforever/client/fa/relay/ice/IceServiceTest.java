@@ -137,10 +137,7 @@ public class IceServiceTest extends ServiceTest {
       Files.createFile(localAdapter);
       instance.releaseQueryTimeout = Duration.ofMillis(300);
 
-      StepVerifier.create(instance.getNewestIceAdapter(false))
-                  .expectNext(localAdapter)
-                  .expectComplete()
-                  .verify(Duration.ofSeconds(10));
+      assertEquals(localAdapter, instance.getNewestIceAdapter(false).block(Duration.ofSeconds(10)));
     }
   }
 
