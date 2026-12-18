@@ -46,6 +46,7 @@ import com.faforever.client.util.MaskPatternLayout;
 import com.faforever.client.util.RatingUtil;
 import com.faforever.commons.lobby.GameJoinFailedException;
 import com.faforever.commons.lobby.GameLaunchResponse;
+import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.NoticeInfo;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nullable;
@@ -82,6 +83,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -149,6 +151,9 @@ public class GameRunner implements InitializingBean {
   // The online launch from its launch response until its cleanup is over, so that it and its game can be ended also
   // before the client knows that game as running.
   private final AtomicReference<PendingLaunch> pendingLaunch = new AtomicReference<>();
+  // The latest host or join request and matchmaker search; an older one stops before it is sent.
+  private final AtomicInteger customRequests = new AtomicInteger();
+  private final AtomicInteger searches = new AtomicInteger();
 
   /**
    * An online launch: what it waits for before it starts the game, and the end of the whole launch, its cleanup
@@ -157,14 +162,16 @@ public class GameRunner implements InitializingBean {
    */
   private static final class PendingLaunch {
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
-    private final CompletableFuture<Void> networksStarted;
+    private final CompletableFuture<Void> networksStarted = new CompletableFuture<>();
     private final CompletableFuture<Void> finished;
+    // A matchmaker game, the only kind that cancelling the matchmaker search ends.
+    private final boolean matchmade;
     // Guarded by this.
     private Throwable endedBy;
     private Process game;
 
-    PendingLaunch(CompletableFuture<Void> networksStarted, CompletableFuture<Void> finished) {
-      this.networksStarted = networksStarted;
+    PendingLaunch(boolean matchmade, CompletableFuture<Void> finished) {
+      this.matchmade = matchmade;
       this.finished = finished;
     }
 
@@ -262,10 +269,15 @@ public class GameRunner implements InitializingBean {
       return CompletableFuture.failedFuture(refused);
     }
     CompletableFuture<Void> finished = new CompletableFuture<>();
+    // Published before anything starts, so that ending the launch is never lost.
+    PendingLaunch pending = new PendingLaunch(gameLaunchResponse.getGameType() == GameType.MATCHMAKER, finished);
+    pendingLaunch.set(pending);
+    finished.whenComplete((_, _) -> pendingLaunch.compareAndSet(pending, null));
     CompletableFuture<Void> game;
     try {
-      game = launchGame(gameLaunchResponse, finished);
+      game = launchGame(gameLaunchResponse, pending);
     } catch (RuntimeException e) {
+      pending.networksStarted.complete(null);
       launching.set(false);
       finished.complete(null);
       throw e;
@@ -276,7 +288,7 @@ public class GameRunner implements InitializingBean {
     });
   }
 
-  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse, CompletableFuture<Void> finished) {
+  private CompletableFuture<Void> launchGame(GameLaunchResponse gameLaunchResponse, PendingLaunch pending) {
     int uid = gameLaunchResponse.getUid();
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
@@ -292,10 +304,14 @@ public class GameRunner implements InitializingBean {
     CompletableFuture<Integer> runIceAdapterFuture = taskService.submitFutureTask("iceAdapter.connecting",
                                                                                   () -> startIceAdapter(uid));
 
-    CompletableFuture<Void> networksStarted = CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture);
-    PendingLaunch pending = new PendingLaunch(networksStarted, finished);
-    pendingLaunch.set(pending);
-    finished.whenComplete((_, _) -> pendingLaunch.compareAndSet(pending, null));
+    CompletableFuture<Void> networksStarted = pending.networksStarted;
+    CompletableFuture.allOf(runReplayServerFuture, runIceAdapterFuture).whenComplete((_, failure) -> {
+      if (failure == null) {
+        networksStarted.complete(null);
+      } else {
+        networksStarted.completeExceptionally(failure);
+      }
+    });
     CompletableFuture<Void> ready = pending.ready;
     CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
                      .whenComplete((_, failure) -> {
@@ -370,6 +386,7 @@ public class GameRunner implements InitializingBean {
   }
 
   public void host(NewGameInfo newGameInfo) {
+    int request = customRequests.incrementAndGet();
     if (customGameFuture != null) {
       customGameFuture.cancel(true);
     }
@@ -391,10 +408,15 @@ public class GameRunner implements InitializingBean {
     }
 
     // The replaced launch is over, and the server told, before this game is asked for.
-    customGameFuture = endPendingLaunch("another game is being hosted").thenCompose(
-        _ -> prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(), newGameInfo.map(),
-                                           () -> fafServerAccessor.requestHostGame(newGameInfo)
-                                                                  .orTimeout(2, TimeUnit.MINUTES))).exceptionally(
+    customGameFuture = endPendingLaunch("another game is being hosted").thenCompose(_ -> {
+      requireLatestCustomRequest(request);
+      return prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(), newGameInfo.map(),
+                                           () -> {
+                                             requireLatestCustomRequest(request);
+                                             return fafServerAccessor.requestHostGame(newGameInfo)
+                                                                     .orTimeout(2, TimeUnit.MINUTES);
+                                           });
+    }).exceptionally(
         throwable -> {
           throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
           log.error("Game could not be hosted", throwable);
@@ -414,6 +436,7 @@ public class GameRunner implements InitializingBean {
   }
 
   private void join(GameInfo game, String password, boolean ignoreRating) {
+    int request = customRequests.incrementAndGet();
     if (customGameFuture != null) {
       customGameFuture.cancel(true);
     }
@@ -454,10 +477,13 @@ public class GameRunner implements InitializingBean {
 
     Set<String> simModUIds = game.getSimMods().keySet();
     // The replaced launch is over, and the server told, before this game is asked for.
-    customGameFuture = endPendingLaunch("another game is being joined").thenCompose(
-        _ -> prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(),
-                                           () -> fafServerAccessor.requestJoinGame(game.getId(), password)
-                                                                  .orTimeout(2, TimeUnit.MINUTES))).exceptionally(
+    customGameFuture = endPendingLaunch("another game is being joined").thenCompose(_ -> {
+      requireLatestCustomRequest(request);
+      return prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(), () -> {
+        requireLatestCustomRequest(request);
+        return fafServerAccessor.requestJoinGame(game.getId(), password).orTimeout(2, TimeUnit.MINUTES);
+      });
+    }).exceptionally(
         throwable -> {
           switch (ConcurrentUtil.unwrapIfCompletionException(throwable)) {
             case GameJoinFailedException e ->
@@ -472,6 +498,19 @@ public class GameRunner implements InitializingBean {
           }
           return null;
         });
+  }
+
+  /** Fails a host or join request that a newer one has replaced, before it is prepared or sent. */
+  private void requireLatestCustomRequest(int request) {
+    if (customRequests.get() != request) {
+      throw new CancellationException("A newer host or join request replaced this one");
+    }
+  }
+
+  private void requireLatestSearch(int search) {
+    if (searches.get() != search) {
+      throw new CancellationException("The matchmaker search was stopped");
+    }
   }
 
   private void showEnterPasswordDialog(GameInfo game, boolean ignoreRating) {
@@ -502,12 +541,6 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
-    if (launching.get()) {
-      log.info("A game is being started, ignoring matchmaking search request");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
-      return;
-    }
-
     if (!preferencesService.hasValidGamePath()) {
       gamePathHandler.chooseAndValidateGameDirectory().thenRun(this::startSearchMatchmaker);
       return;
@@ -515,15 +548,22 @@ public class GameRunner implements InitializingBean {
 
     log.info("Matchmaking search has been started");
 
-    matchmakerFuture = prepareAndLaunchGameWhenReady(FAF.getTechnicalName(), Set.of(), null,
-                                                     fafServerAccessor::startSearchMatchmaker);
+    int search = searches.incrementAndGet();
+    // Listens at once, also while another game is starting: one game starts at a time, so a match that arrives before
+    // that launch is over is refused, and one that arrives later starts.
+    matchmakerFuture = prepareAndLaunchGameWhenReady(FAF.getTechnicalName(), Set.of(), null, () -> {
+      requireLatestSearch(search);
+      return fafServerAccessor.startSearchMatchmaker();
+    });
 
     matchmakerFuture.whenComplete((_, throwable) -> {
       if (throwable != null) {
         throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
         if (throwable instanceof CancellationException) {
           log.info("Matchmaking search has been cancelled");
-          if (killGame("the matchmaker search was cancelled")) {
+          // Only a matched game: a custom game that started meanwhile has its own way to end.
+          PendingLaunch pending = pendingLaunch.get();
+          if (pending != null && pending.matchmade && endLaunch(pending, "the matchmaker search was cancelled")) {
             notificationService.addNotification(
                 new ServerNotification(i18n.get("matchmaker.cancelled.title"), i18n.get("matchmaker.cancelled"),
                                        Severity.INFO));
@@ -541,6 +581,7 @@ public class GameRunner implements InitializingBean {
 
   public void stopSearchMatchmaker() {
     log.info("Stopping matchmaker search");
+    searches.incrementAndGet();
     if (matchmakerFuture != null) {
       matchmakerFuture.cancel(true);
     }
@@ -548,6 +589,11 @@ public class GameRunner implements InitializingBean {
 
   public boolean isRunning() {
     return running.get();
+  }
+
+  /** Whether an online game is being started or played, until its cleanup is over. */
+  public boolean isLaunching() {
+    return launching.get();
   }
 
   private boolean waitingForMatchMakerGame() {
@@ -670,28 +716,21 @@ public class GameRunner implements InitializingBean {
   }
 
 
-  /** Ends the online launch and stops whatever game runs. Returns whether a running game was stopped. */
-  private boolean killGame(String reason) {
+  /** Ends the online launch and stops whatever game runs. */
+  private void killGame(String reason) {
     // Read first: ending the launch runs its cleanup, which clears the running game.
     Process game = process.get();
     // The launch stops its game under the lock that starts it, also before the client knows that game as running.
     PendingLaunch pending = pendingLaunch.get();
-    if (pending != null) {
-      if (endLaunch(pending, reason)) {
-        return true;
-      }
-      if (game != null && pending.started(game)) {
-        // Its game was stopped or has exited already.
-        return false;
-      }
+    if (pending != null && (endLaunch(pending, reason) || game != null && pending.started(game))) {
+      // Stopped now, or its game was stopped or has exited already.
+      return;
     }
-    if (game == null || !game.isAlive()) {
-      return false;
+    if (game != null && game.isAlive()) {
+      gameKilled = true;
+      log.info("ForgedAlliance still running, destroying process");
+      game.destroy();
     }
-    gameKilled = true;
-    log.info("ForgedAlliance still running, destroying process");
-    game.destroy();
-    return true;
   }
 
   public void launchTutorial(MapVersion mapVersion, String technicalMapName) {

@@ -592,6 +592,17 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
+  public void testJoinQueueWhileGameStarting() {
+    when(gameRunner.isLaunching()).thenReturn(true);
+
+    Boolean success = instance.joinQueues().join();
+
+    verify(notificationService).addImmediateWarnNotification(anyString());
+    verify(fafServerAccessor, never()).gameMatchmaking(any(), any());
+    assertThat(success, is(false));
+  }
+
+  @Test
   public void testSelectDeselectQueuesWhileSearching() {
     instance.getParty().setOwner(player);
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());

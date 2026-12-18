@@ -456,8 +456,8 @@ public class TeamMatchmakingService implements InitializingBean {
       return CompletableFuture.completedFuture(false);
     }
 
-    if (gameRunner.isRunning()) {
-      log.debug("Game is running, ignoring tmm queue join request");
+    if (gameRunner.isRunning() || gameRunner.isLaunching()) {
+      log.debug("Game is starting or running, ignoring tmm queue join request");
       notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameAlreadyRunning.message");
       return CompletableFuture.completedFuture(false);
     }
