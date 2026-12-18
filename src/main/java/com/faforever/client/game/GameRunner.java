@@ -80,6 +80,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -97,9 +98,9 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 @RequiredArgsConstructor
 public class GameRunner implements InitializingBean {
 
-  // The API request has no timeout of its own; without one, a request that never returns would hold every later game
-  // back, as a game starts only once the one before it is over.
-  private static final Duration ICE_SESSION_TIMEOUT = Duration.ofMinutes(1);
+  // For the API requests a launch waits for, which have no timeout of their own: without one, a hung request would hold
+  // every later game back, as a game starts only once the one before it is over.
+  private static final Duration API_REQUEST_TIMEOUT = Duration.ofMinutes(1);
 
   private final FafServerAccessor fafServerAccessor;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
@@ -462,7 +463,7 @@ public class GameRunner implements InitializingBean {
 
   private CompletableFuture<Integer> startIceAdapter(int uid) {
     return coturnService.getIceSession(uid)
-                        .timeout(ICE_SESSION_TIMEOUT)
+                        .timeout(API_REQUEST_TIMEOUT)
                         .toFuture()
                         .thenCompose(session -> iceAdapter.start(uid, session.forceRelay()).thenApply(result -> {
                           iceAdapter.setIceServers(session.servers());
@@ -479,7 +480,12 @@ public class GameRunner implements InitializingBean {
                                String subDivision = subdivision.nameKey();
                                return new League(division, subDivision);
                              })
-                             .defaultIfEmpty(new League("unlisted", null));
+                             .defaultIfEmpty(new League("unlisted", null))
+                             .timeout(API_REQUEST_TIMEOUT)
+                             .onErrorResume(TimeoutException.class, e -> {
+                               log.warn("League of the current player not known in time, starting the game without it", e);
+                               return Mono.just(new League("unlisted", null));
+                             });
   }
 
   private void handleTermination(Process finishedProcess) {

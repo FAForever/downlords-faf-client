@@ -34,8 +34,11 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -121,6 +124,24 @@ public class IceServiceTest extends ServiceTest {
     forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
 
     assertEquals(IceAdapterType.JAVA, instance.getEffectiveIceAdapterType());
+  }
+
+  @Test
+  public void testAReleaseQueryThatDoesntAnswerFallsBackToTheLocalAdapter() throws Exception {
+    // The port takes the connection but never answers.
+    try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+      clientProperties.getIceAdapter()
+                      .setQueryLatestVersionUrl("http://127.0.0.1:" + silent.getLocalPort() + "/releases/latest");
+      Path localAdapter = dataPrefs.getIceAdapterDirectory().resolve("faf-ice-adapter-3.3.14.jar");
+      Files.createDirectories(localAdapter.getParent());
+      Files.createFile(localAdapter);
+      instance.releaseQueryTimeout = Duration.ofMillis(300);
+
+      StepVerifier.create(instance.getNewestIceAdapter(false))
+                  .expectNext(localAdapter)
+                  .expectComplete()
+                  .verify(Duration.ofSeconds(10));
+    }
   }
 
   @Test

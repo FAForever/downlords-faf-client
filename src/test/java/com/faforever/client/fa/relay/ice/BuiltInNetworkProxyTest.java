@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -397,13 +398,60 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testStopWhileThePortOpensFailsTheStartAndClosesThePort() throws Exception {
+  public void testStopWhileThePortOpensClosesThePort() throws Exception {
     CompletableFuture<Integer> opening = instance.start(2004, false, callbacks);
     instance.quit();
 
-    BuiltInNetworkProxy.StoppedWhileOpeningException stopped =
-        assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, failureOf(opening));
-    assertPortCloses(stopped.port);
+    // The start either failed while its port opened, or opened it before the stop closed it.
+    Throwable failure = failureOf(opening);
+    int port = failure == null
+        ? opening.join()
+        : assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, failure).port;
+    assertPortCloses(port);
+  }
+
+  @Test
+  public void testTheLobbyServersMessagesWaitForTheGamesLobby() throws Exception {
+    instance.hostGame("map");
+    instance.connectToPeer("other", 9, true);
+    sendFromGame("GameState", "Idle");
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+    assertEquals("CreateLobby", readMessage().getFirst());
+    game.setSoTimeout(300);
+    assertThrows(SocketTimeoutException.class, fromClient::readInt);
+
+    sendFromGame("GameState", "Lobby");
+
+    assertEquals(List.of("HostGame", "map"), readMessage());
+    assertEquals(List.of("ConnectToPeer", "other", 9, 1), readMessage());
+  }
+
+  @Test
+  public void testMessagesHeldBeyondTheLimitAreDroppedAndTheRestArrive() throws Exception {
+    for (int i = 0; i < BuiltInNetworkProxy.MAX_HELD_MESSAGES + 5; i++) {
+      instance.disconnectFromPeer(i);
+    }
+
+    sendFromGame("GameState", "Lobby");
+
+    for (int i = 0; i < BuiltInNetworkProxy.MAX_HELD_MESSAGES; i++) {
+      assertEquals(List.of("DisconnectFromPeer", i), readMessage());
+    }
+    instance.joinGame("host", 3);
+    assertEquals(List.of("JoinGame", "host", 3), readMessage());
+  }
+
+  @Test
+  public void testACallbackThatFailsDoesntCloseTheGamesConnection() throws Exception {
+    doThrow(new IllegalStateException("not connected")).when(callbacks).onGpgNetMessageReceived(eq("GameState"), any());
+
+    sendFromGame("GameState", "Idle");
+    sendFromGame("GameState", "Lobby");
+    instance.joinGame("host", 3);
+
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+    assertEquals("CreateLobby", readMessage().getFirst());
+    assertEquals(List.of("JoinGame", "host", 3), readMessage());
   }
 
   @Test

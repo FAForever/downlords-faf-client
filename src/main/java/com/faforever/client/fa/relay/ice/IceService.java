@@ -27,6 +27,7 @@ import reactor.core.publisher.Mono;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -54,6 +55,8 @@ public class IceService {
   private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
   private static final String AOT_TRAINING_FILE_EXTENSION = ".training";
   private static final String AOT_FILENAME_PREFIX = "faf-ice-adapter-";
+  // The release queries have no timeout of their own; when one passes this, the newest local adapter is used, and a
+  // launch waiting for the adapter isn't held up.
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
@@ -62,6 +65,11 @@ public class IceService {
   private final TaskService taskService;
   private final WebClient defaultWebClient;
   private final ObjectFactory<DownloadIceAdapterTask> downloadIceAdapterTaskFactory;
+
+  // The release queries have no timeout of their own; when one passes this, the newest local adapter is used, and a
+  // launch waiting for the adapter isn't held up.
+  @VisibleForTesting
+  Duration releaseQueryTimeout = Duration.ofSeconds(30);
 
   private record IceAdapterArtifactConfig(
       String latestVersionUrl,
@@ -150,6 +158,7 @@ public class IceService {
                            .accept(MediaType.parseMediaType("application/vnd.github.v3+json"))
                            .retrieve()
                            .bodyToMono(GitHubRelease.class)
+                           .timeout(releaseQueryTimeout)
                            .map(GitHubRelease::getTagName)
                            .switchIfEmpty(Mono.error(new IllegalStateException("No ICE adapter release found")));
   }
@@ -171,6 +180,7 @@ public class IceService {
                            .map(GitHubRelease::getTagName)
                            .reduce((first, second) -> new ComparableVersion(first).compareTo(
                                new ComparableVersion(second)) >= 0 ? first : second)
+                           .timeout(releaseQueryTimeout)
                            .switchIfEmpty(Mono.error(new IllegalStateException("No ICE adapter release found")));
   }
 
