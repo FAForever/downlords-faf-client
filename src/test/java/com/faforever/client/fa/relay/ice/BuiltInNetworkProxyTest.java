@@ -1,13 +1,11 @@
 package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.domain.server.PlayerInfo;
-import com.faforever.client.fa.GameFullNotifier;
 import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.commons.api.dto.CoturnServer;
-import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
 import com.faforever.commons.lobby.MessageTarget;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,11 +27,14 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -43,8 +44,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.after;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -52,18 +54,16 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-public class NativeIceAdapterTest extends ServiceTest {
+public class BuiltInNetworkProxyTest extends ServiceTest {
 
   private static final int WAIT_MILLIS = 5000;
 
   @Mock
   private PlayerService playerService;
   @Mock
-  private FafServerAccessor fafServerAccessor;
-  @Mock
-  private GameFullNotifier gameFullNotifier;
+  private IceAdapterCallbacks callbacks;
 
-  private NativeIceAdapter instance;
+  private BuiltInNetworkProxy instance;
   private Socket game;
   private DataInputStream fromClient;
 
@@ -74,18 +74,17 @@ public class NativeIceAdapterTest extends ServiceTest {
     lenient().when(player.getId()).thenReturn(5);
     lenient().when(playerService.getCurrentPlayer()).thenReturn(player);
 
-    instance = new NativeIceAdapter(playerService, fafServerAccessor, Mappers.getMapper(IceServerMapper.class),
-                                    new ObjectMapper(), gameFullNotifier);
-    instance.setGameType(GameType.MATCHMAKER);
+    instance = new BuiltInNetworkProxy(playerService, new ObjectMapper());
+    instance.setLobbyInitMode("auto");
 
-    int port = instance.start(2000, false).get();
+    int port = instance.start(2000, false, callbacks).get();
     game = new Socket(InetAddress.getLoopbackAddress(), port);
     fromClient = new DataInputStream(game.getInputStream());
   }
 
   @AfterEach
   public void tearDown() throws IOException {
-    instance.stop();
+    instance.quit();
     game.close();
   }
 
@@ -139,7 +138,11 @@ public class NativeIceAdapterTest extends ServiceTest {
   /** The game is connected once the client has passed one of its messages on. */
   private void gameConnected() throws Exception {
     sendFromGame("GameState", "Lobby");
-    verify(fafServerAccessor, timeout(WAIT_MILLIS)).sendGpgMessage(any());
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived(eq("GameState"), any());
+  }
+
+  private static List<Map<String, Object>> iceServers(CoturnServer server) {
+    return Mappers.getMapper(IceServerMapper.class).map(List.of(server));
   }
 
   @Test
@@ -151,14 +154,10 @@ public class NativeIceAdapterTest extends ServiceTest {
   }
 
   @Test
-  public void testGameMessagesGoToTheServerUnchanged() throws Exception {
+  public void testGameMessagesGoToTheCallbacksUnchanged() throws Exception {
     sendFromGame("IceMsg", 7, "{\"a\":1}");
 
-    ArgumentCaptor<GpgGameOutboundMessage> captor = ArgumentCaptor.forClass(GpgGameOutboundMessage.class);
-    verify(fafServerAccessor, timeout(WAIT_MILLIS)).sendGpgMessage(captor.capture());
-    assertEquals("IceMsg", captor.getValue().getCommand());
-    assertEquals(List.of(7, "{\"a\":1}"), captor.getValue().getArgs());
-    assertEquals(MessageTarget.GAME, captor.getValue().getTarget());
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("IceMsg", List.of(7, "{\"a\":1}"));
   }
 
   @Test
@@ -175,25 +174,17 @@ public class NativeIceAdapterTest extends ServiceTest {
     game.getOutputStream().write(stream, cut, stream.length - cut);
     game.getOutputStream().flush();
 
-    ArgumentCaptor<GpgGameOutboundMessage> captor = ArgumentCaptor.forClass(GpgGameOutboundMessage.class);
-    verify(fafServerAccessor, timeout(WAIT_MILLIS).times(2)).sendGpgMessage(captor.capture());
-    assertEquals(List.of(7, "{\"a\":1}"), captor.getAllValues().get(0).getArgs());
-    assertEquals("GameState", captor.getAllValues().get(1).getCommand());
-    assertEquals(List.of("Lobby"), captor.getAllValues().get(1).getArgs());
-  }
-
-  @Test
-  public void testGameFullStaysInTheClient() throws Exception {
-    sendFromGame("GameFull");
-
-    verify(gameFullNotifier, timeout(WAIT_MILLIS)).onGameFull();
-    verify(fafServerAccessor, after(200).never()).sendGpgMessage(any());
+    ArgumentCaptor<String> commands = ArgumentCaptor.forClass(String.class);
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+    verify(callbacks, timeout(WAIT_MILLIS).times(2)).onGpgNetMessageReceived(commands.capture(), args.capture());
+    assertEquals(List.of("IceMsg", "GameState"), commands.getAllValues());
+    assertEquals(List.of(List.of(7, "{\"a\":1}"), List.of("Lobby")), args.getAllValues());
   }
 
   @Test
   public void testConnectToPeerSendsOfferAsInt() throws Exception {
-    sendFromGame("GameState", "Lobby");
-    verify(fafServerAccessor, timeout(WAIT_MILLIS)).sendGpgMessage(any());
+    gameConnected();
 
     instance.connectToPeer("other", 9, true);
 
@@ -202,10 +193,9 @@ public class NativeIceAdapterTest extends ServiceTest {
 
   @Test
   public void testIceMessageObjectIsSentAsJsonText() throws Exception {
-    sendFromGame("GameState", "Lobby");
-    verify(fafServerAccessor, timeout(WAIT_MILLIS)).sendGpgMessage(any());
+    gameConnected();
 
-    instance.iceMsg(9, java.util.Map.of("a", 1));
+    instance.iceMsg(9, Map.of("a", 1));
 
     assertEquals(List.of("IceMsg", 9, "{\"a\":1}"), readMessage());
   }
@@ -224,22 +214,15 @@ public class NativeIceAdapterTest extends ServiceTest {
     CoturnServer server = new CoturnServer();
     server.setUsername("0:1234");
     server.setCredential("secret");
-    server.setUrls(java.util.Set.of(java.net.URI.create("turn://relay.example:3478?transport=udp")));
+    server.setUrls(Set.of(URI.create("turn://relay.example:3478?transport=udp")));
 
-    instance.setIceServers(List.of(server));
+    instance.setIceServers(iceServers(server));
 
     List<Object> message = readMessage();
     assertEquals("IceServers", message.get(0));
     String json = (String) message.get(1);
     assertTrue(json.contains("turn://relay.example:3478?transport=udp"), json);
     assertTrue(json.contains("0:1234"), json);
-  }
-
-  @Test
-  public void testTheAdapterStateChangesNothing() throws Exception {
-    instance.onIceAdapterStateChanged("Disconnected");
-
-    verify(fafServerAccessor, after(200).never()).sendGpgMessage(any());
   }
 
   @Test
@@ -266,13 +249,13 @@ public class NativeIceAdapterTest extends ServiceTest {
     game.setSoTimeout(WAIT_MILLIS);
 
     assertEquals(-1, fromClient.read());
-    verify(fafServerAccessor, never()).sendGpgMessage(any());
+    verify(callbacks, never()).onGpgNetMessageReceived(any(), any());
   }
 
   @Test
   public void testTheDecoderWaitsForEveryPartOfAMessage() {
     byte[] whole = frame("Cmd", 7, "text", 8);
-    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    EmbeddedChannel channel = new EmbeddedChannel(new BuiltInNetworkProxy.GpgNetDecoder());
     for (int i = 0; i < whole.length - 1; i++) {
       channel.writeInbound(Unpooled.wrappedBuffer(whole, i, 1));
       assertNull(channel.readInbound(), "a message out after byte " + i);
@@ -288,21 +271,21 @@ public class NativeIceAdapterTest extends ServiceTest {
   public void testTheDecoderRefusesANegativeArgumentCount() {
     byte[] bad = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).putInt(3).put("Cmd".getBytes(StandardCharsets.UTF_8))
         .putInt(-1).array();
-    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    EmbeddedChannel channel = new EmbeddedChannel(new BuiltInNetworkProxy.GpgNetDecoder());
 
     assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.wrappedBuffer(bad)));
   }
 
   @Test
   public void testRelayOnlyIsPassedToTheGame() throws Exception {
-    instance.start(2001, true).get();
+    instance.start(2001, true, callbacks).get();
 
     assertEquals(List.of("/nativenet", "/nativenetrelay"), instance.gameArguments());
   }
 
   @Test
   public void testACustomGamesLobbyIsNotInMatchmakerMode() throws Exception {
-    instance.setGameType(GameType.CUSTOM);
+    instance.setLobbyInitMode("normal");
 
     sendFromGame("GameState", "Idle");
 
@@ -313,7 +296,7 @@ public class NativeIceAdapterTest extends ServiceTest {
   @Test
   public void testTheDecoderRefusesAnOversizedField() {
     byte[] bad = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(Integer.MAX_VALUE).array();
-    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    EmbeddedChannel channel = new EmbeddedChannel(new BuiltInNetworkProxy.GpgNetDecoder());
 
     assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.wrappedBuffer(bad)));
   }
@@ -322,9 +305,8 @@ public class NativeIceAdapterTest extends ServiceTest {
   public void testAnIceServerListThatCantBeWrittenIsNotSent() throws Exception {
     ObjectMapper failing = mock(ObjectMapper.class);
     when(failing.writeValueAsString(any())).thenThrow(new com.fasterxml.jackson.core.JsonGenerationException("broken", (com.fasterxml.jackson.core.JsonGenerator) null));
-    NativeIceAdapter adapter = new NativeIceAdapter(playerService, fafServerAccessor, Mappers.getMapper(IceServerMapper.class),
-                                                    failing, gameFullNotifier);
-    int port = adapter.start(2002, false).get();
+    BuiltInNetworkProxy adapter = new BuiltInNetworkProxy(playerService, failing);
+    int port = adapter.start(2002, false, callbacks).get();
     try (Socket other = new Socket(InetAddress.getLoopbackAddress(), port)) {
       DataInputStream in = new DataInputStream(other.getInputStream());
       // The connection to the game works first: Idle gets the lobby setup back, so a frame from the list below
@@ -337,23 +319,24 @@ public class NativeIceAdapterTest extends ServiceTest {
       CoturnServer server = new CoturnServer();
       server.setUsername("0:1234");
       server.setCredential("secret");
-      server.setUrls(java.util.Set.of(java.net.URI.create("turn://relay.example:3478")));
-      adapter.setIceServers(List.of(server));
+      server.setUrls(Set.of(URI.create("turn://relay.example:3478")));
+      adapter.setIceServers(iceServers(server));
 
       other.setSoTimeout(500);
       assertThrows(SocketTimeoutException.class, in::readInt);
     } finally {
-      adapter.stop();
+      adapter.quit();
     }
   }
 
   @Test
   public void testNothingIsSentAfterStop() throws Exception {
-    instance.stop();
+    instance.quit();
 
     instance.connectToPeer("other", 9, true);
 
-    verify(fafServerAccessor, never()).sendGpgMessage(any());
+    game.setSoTimeout(WAIT_MILLIS);
+    assertEquals(-1, fromClient.read());
   }
 
   @Test
@@ -362,13 +345,26 @@ public class NativeIceAdapterTest extends ServiceTest {
   }
 
   @Test
-  public void testAGameIceMessageGoesToTheServerAsText() throws Exception {
+  public void testTheGamesMessagesReachTheClientThroughTheAdaptersCallbacks() throws Exception {
+    IceAdapter iceAdapter = mock(IceAdapter.class);
+    instance.quit();
+    game.close();
+    int port = instance.start(2007, false, new IceAdapterCallbacks(iceAdapter, mock(FafServerAccessor.class))).get();
+    game = new Socket(InetAddress.getLoopbackAddress(), port);
+    fromClient = new DataInputStream(game.getInputStream());
+
+    sendFromGame("GameFull");
+
+    verify(iceAdapter, timeout(WAIT_MILLIS)).onGpgGameMessage(
+        argThat(message -> "GameFull".equals(message.getCommand()) && message.getTarget() == MessageTarget.GAME));
+  }
+
+  @Test
+  public void testAGameIceMessageGoesOnAsAGpgNetMessageWithItsText() throws Exception {
     sendFromGame("IceMsg", 9, "{\"type\":\"offer\"}");
 
-    ArgumentCaptor<GpgGameOutboundMessage> captor = ArgumentCaptor.forClass(GpgGameOutboundMessage.class);
-    verify(fafServerAccessor, timeout(WAIT_MILLIS)).sendGpgMessage(captor.capture());
-    assertEquals(List.of(9, "{\"type\":\"offer\"}"), captor.getValue().getArgs());
-    verify(fafServerAccessor, never()).sendIceMessage(anyInt(), any());
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("IceMsg", List.of(9, "{\"type\":\"offer\"}"));
+    verify(callbacks, never()).onIceMsg(anyLong(), anyLong(), any());
   }
 
   @Test
@@ -388,11 +384,11 @@ public class NativeIceAdapterTest extends ServiceTest {
     CoturnServer server = new CoturnServer();
     server.setUsername("0:1234");
     server.setCredential("secret");
-    server.setUrls(java.util.Set.of(java.net.URI.create("turn://relay.example:3478")));
-    instance.setIceServers(List.of(server));
+    server.setUrls(Set.of(URI.create("turn://relay.example:3478")));
+    instance.setIceServers(iceServers(server));
     game.close();
 
-    int port = instance.start(2003, false).get();
+    int port = instance.start(2003, false, callbacks).get();
     game = new Socket(InetAddress.getLoopbackAddress(), port);
     fromClient = new DataInputStream(game.getInputStream());
     sendFromGame("GameState", "Idle");
@@ -402,26 +398,26 @@ public class NativeIceAdapterTest extends ServiceTest {
 
   @Test
   public void testStopWhileThePortOpensFailsTheStartAndClosesThePort() throws Exception {
-    CompletableFuture<Integer> opening = instance.start(2004, false);
-    instance.stop();
+    CompletableFuture<Integer> opening = instance.start(2004, false, callbacks);
+    instance.quit();
 
-    NativeIceAdapter.StoppedWhileOpeningException stopped =
-        assertInstanceOf(NativeIceAdapter.StoppedWhileOpeningException.class, failureOf(opening));
+    BuiltInNetworkProxy.StoppedWhileOpeningException stopped =
+        assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, failureOf(opening));
     assertPortCloses(stopped.port);
   }
 
   @Test
   public void testOverlappingStartsLeaveOnlyTheLastPortOpen() throws Exception {
     game.close();
-    CompletableFuture<Integer> earlier = instance.start(2005, false);
-    CompletableFuture<Integer> later = instance.start(2006, false);
+    CompletableFuture<Integer> earlier = instance.start(2005, false, callbacks);
+    CompletableFuture<Integer> later = instance.start(2006, false, callbacks);
 
     int port = later.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     // The earlier start either failed while its port opened, or opened it before the later start closed it.
     Throwable earlierFailure = failureOf(earlier);
     int earlierPort = earlierFailure == null
         ? earlier.join()
-        : assertInstanceOf(NativeIceAdapter.StoppedWhileOpeningException.class, earlierFailure).port;
+        : assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, earlierFailure).port;
     assertPortCloses(earlierPort);
 
     game = new Socket(InetAddress.getLoopbackAddress(), port);
@@ -435,7 +431,7 @@ public class NativeIceAdapterTest extends ServiceTest {
     gameConnected();
     String bigMessage = "x".repeat(8 * 1024);
     // Far more than the queue and the socket buffers hold together, none of it read.
-    int sent = 5 * NativeIceAdapter.MAX_QUEUED_MESSAGES;
+    int sent = 5 * BuiltInNetworkProxy.MAX_QUEUED_MESSAGES;
     for (int i = 0; i < sent; i++) {
       instance.iceMsg(9, bigMessage);
     }
@@ -474,7 +470,7 @@ public class NativeIceAdapterTest extends ServiceTest {
   public void testTheDecoderRefusesTooManyArguments() {
     byte[] bad = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).putInt(3).put("Cmd".getBytes(StandardCharsets.UTF_8))
         .putInt(100_000).array();
-    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    EmbeddedChannel channel = new EmbeddedChannel(new BuiltInNetworkProxy.GpgNetDecoder());
 
     assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.wrappedBuffer(bad)));
   }
@@ -484,7 +480,7 @@ public class NativeIceAdapterTest extends ServiceTest {
     // 1024 string arguments of 17 KiB each that never all arrive: more than the limit is buffered without an end.
     ByteBuffer start = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).putInt(3).put("Cmd".getBytes(StandardCharsets.UTF_8))
         .putInt(1024);
-    EmbeddedChannel channel = new EmbeddedChannel(new NativeIceAdapter.GpgNetDecoder());
+    EmbeddedChannel channel = new EmbeddedChannel(new BuiltInNetworkProxy.GpgNetDecoder());
     channel.writeInbound(Unpooled.wrappedBuffer(start.array()));
     ByteBuffer arg = ByteBuffer.allocate(5 + 17 * 1024).order(ByteOrder.LITTLE_ENDIAN).put((byte) 1).putInt(17 * 1024);
 

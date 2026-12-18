@@ -2,6 +2,7 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.fa.RebuiltEngineExecutable;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.os.OsWindows;
@@ -34,6 +35,8 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import static com.faforever.client.preferences.PreferencesService.FORGED_ALLIANCE_EXE;
 
 @Lazy
 @Service
@@ -73,15 +76,22 @@ public class IceService {
     return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
   }
 
+  /** Whether the game's exe can run its own network while the client serves GPGNet, instead of an ICE adapter. */
+  public boolean isBuiltInNetworkSupported() {
+    return RebuiltEngineExecutable.takesBuiltInNetwork(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE));
+  }
+
   public IceAdapterType getEffectiveIceAdapterType() {
-    return forgedAlliancePrefs.getIceAdapterType() == IceAdapterType.JUICE && isJuiceSupported()
-        ? IceAdapterType.JUICE
-        : IceAdapterType.JAVA;
+    return switch (forgedAlliancePrefs.getIceAdapterType()) {
+      case JUICE -> isJuiceSupported() ? IceAdapterType.JUICE : IceAdapterType.JAVA;
+      case BUILT_IN -> isBuiltInNetworkSupported() ? IceAdapterType.BUILT_IN : IceAdapterType.JAVA;
+      case JAVA -> IceAdapterType.JAVA;
+    };
   }
 
   private IceAdapterArtifactConfig getArtifactConfig() {
     return switch (getEffectiveIceAdapterType()) {
-      // The effective type is never BUILT_IN: when the game can't run its own network, the Java adapter starts.
+      // With the built-in network no adapter is downloaded or started; the Java adapter is what it falls back to.
       case JAVA, BUILT_IN -> new IceAdapterArtifactConfig(
           clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
           clientProperties.getIceAdapter().getQueryReleasesUrl(),

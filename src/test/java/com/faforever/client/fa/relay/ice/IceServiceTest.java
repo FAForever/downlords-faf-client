@@ -2,6 +2,8 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.fa.RebuiltEngineExecutable;
+import com.faforever.client.fa.TestExecutables;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsMac;
 import com.faforever.client.os.OsPosix;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+import static com.faforever.client.preferences.PreferencesService.FORGED_ALLIANCE_EXE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -99,6 +102,32 @@ public class IceServiceTest extends ServiceTest {
   @AfterEach
   public void tearDown() throws Exception {
     mockGitHub.shutdown();
+  }
+
+  @Test
+  public void testBuiltInIsEffectiveWithAnExeThatRunsItsOwnNetwork() throws Exception {
+    Files.createDirectories(dataPrefs.getBinDirectory());
+    TestExecutables.write(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE), true,
+                          RebuiltEngineExecutable.BUILT_IN_NETWORK_GPGNET);
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
+
+    assertEquals(IceAdapterType.BUILT_IN, instance.getEffectiveIceAdapterType());
+  }
+
+  @Test
+  public void testBuiltInFallsBackToJavaWithAnExeThatCantRunItsOwnNetwork() throws Exception {
+    Files.createDirectories(dataPrefs.getBinDirectory());
+    TestExecutables.write(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE), true, null);
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
+
+    assertEquals(IceAdapterType.JAVA, instance.getEffectiveIceAdapterType());
+  }
+
+  @Test
+  public void testBuiltInFallsBackToJavaWithoutAnExe() {
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
+
+    assertEquals(IceAdapterType.JAVA, instance.getEffectiveIceAdapterType());
   }
 
   private void prepareLatestReleaseResponse(String tagName) {

@@ -15,15 +15,21 @@ import com.faforever.client.preferences.Preferences;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.util.JavaUtil;
 import com.faforever.commons.api.dto.CoturnServer;
+import com.faforever.commons.lobby.ConnectToPeerGpgCommand;
+import com.faforever.commons.lobby.DisconnectFromPeerGpgCommand;
 import com.faforever.commons.lobby.GameLaunchResponse;
 import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
+import com.faforever.commons.lobby.HostGameGpgCommand;
+import com.faforever.commons.lobby.IceMsgGpgCommand;
+import com.faforever.commons.lobby.JoinGameGpgCommand;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectFactory;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
@@ -52,7 +58,7 @@ import static java.util.Arrays.asList;
 @Lazy
 @Slf4j
 @RequiredArgsConstructor
-public class IceAdapterImpl implements IceAdapter, DisposableBean {
+public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableBean {
 
   private static final int CONNECTION_ATTEMPTS = 50;
   private static final int CONNECTION_ATTEMPT_DELAY_MILLIS = 250;
@@ -73,46 +79,55 @@ public class IceAdapterImpl implements IceAdapter, DisposableBean {
   private final ClientProperties clientProperties;
   private final IceService iceService;
   private final LoggingService loggingService;
+  private final BuiltInNetworkProxy builtInNetwork;
 
-  private final IceAdapterApi iceAdapterProxy = newIceAdapterProxy();
+  private final IceAdapterApi adapterProcessProxy = newIceAdapterProxy();
+  // What the lobby server's messages go to: the adapter process, or the built-in network while the game runs its own.
+  private volatile IceAdapterApi iceAdapterProxy = adapterProcessProxy;
   /** AOT caches currently being recorded by a running ICE adapter, so only one run records each cache. */
   private final Set<Path> aotCachesInTraining = ConcurrentHashMap.newKeySet();
   private GameType gameType;
   private volatile JsonRpcPeer peer;
 
   @Override
-  public void joinGame(String remotePlayerLogin, int remotePlayerId) {
-    iceAdapterProxy.joinGame(remotePlayerLogin, remotePlayerId);
-  }
-
-  @Override
-  public void hostGame(String mapName) {
-    iceAdapterProxy.hostGame(mapName);
-  }
-
-  @Override
-  public void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer) {
-    iceAdapterProxy.connectToPeer(remotePlayerLogin, remotePlayerId, offer);
-  }
-
-  @Override
-  public void disconnectFromPeer(int remotePlayerId) {
-    iceAdapterProxy.disconnectFromPeer(remotePlayerId);
-  }
-
-  @Override
-  public void iceMsg(int remotePlayerId, Object message) {
-    iceAdapterProxy.iceMsg(remotePlayerId, message);
-  }
-
-  @Override
-  public void setGameType(GameType gameType) {
-    this.gameType = gameType;
+  public void afterPropertiesSet() {
+    fafServerAccessor.getEvents(JoinGameGpgCommand.class)
+                     .doOnNext(message -> iceAdapterProxy.joinGame(message.getUsername(), message.getPeerUid()))
+                     .doOnError(throwable -> log.warn("Unable to join game", throwable))
+                     .retry()
+                     .subscribe();
+    fafServerAccessor.getEvents(HostGameGpgCommand.class)
+                     .doOnNext(message -> iceAdapterProxy.hostGame(message.getMap()))
+                     .doOnError(throwable -> log.warn("Unable to host game", throwable))
+                     .retry()
+                     .subscribe();
+    fafServerAccessor.getEvents(ConnectToPeerGpgCommand.class)
+                     .doOnNext(message -> iceAdapterProxy.connectToPeer(message.getUsername(), message.getPeerUid(),
+                                                                        message.isOffer()))
+                     .doOnError(throwable -> log.warn("Unable to connect to peer", throwable))
+                     .retry()
+                     .subscribe();
+    fafServerAccessor.getEvents(GameLaunchResponse.class)
+                     .doOnNext(this::updateGameTypeFromGameInfo)
+                     .doOnError(throwable -> log.warn("Unable to update game type", throwable))
+                     .retry()
+                     .subscribe();
+    fafServerAccessor.getEvents(DisconnectFromPeerGpgCommand.class)
+                     .doOnNext(message -> iceAdapterProxy.disconnectFromPeer(message.getUid()))
+                     .doOnError(throwable -> log.warn("Unable to disconnect from peer", throwable))
+                     .retry()
+                     .subscribe();
+    fafServerAccessor.getEvents(IceMsgGpgCommand.class)
+                     .doOnNext(message -> iceAdapterProxy.iceMsg(message.getSender(), message.getRecord()))
+                     .doOnError(throwable -> log.warn("Unable to ice msg", throwable))
+                     .retry()
+                     .subscribe();
   }
 
   @Override
   public void onIceAdapterStateChanged(String newState) {
-    if ("Disconnected".equals(newState)) {
+    // Only the adapter process reports this; a late report from an earlier one doesn't stop the built-in network.
+    if ("Disconnected".equals(newState) && iceAdapterProxy != builtInNetwork) {
       stop();
     }
   }
@@ -136,6 +151,17 @@ public class IceAdapterImpl implements IceAdapter, DisposableBean {
     if (requestedType == IceAdapterType.JUICE && effectiveType != IceAdapterType.JUICE) {
       log.warn("Juice ICE adapter is not supported on this OS, falling back to Java ICE adapter");
     }
+    if (requestedType == IceAdapterType.BUILT_IN && effectiveType != IceAdapterType.BUILT_IN) {
+      log.warn("The game can't run its own network, falling back to Java ICE adapter");
+    }
+
+    if (effectiveType == IceAdapterType.BUILT_IN) {
+      iceAdapterProxy = builtInNetwork;
+      CompletableFuture<Integer> gpgPort = builtInNetwork.start(gameId, forceRelay, iceAdapterCallbacksFactory.getObject());
+      setLobbyInitMode();
+      return gpgPort;
+    }
+    iceAdapterProxy = adapterProcessProxy;
 
     return iceService.getNewestIceAdapter(forgedAlliancePrefs.isUseIceAdapterPreRelease())
                      .toFuture()
@@ -478,6 +504,11 @@ public class IceAdapterImpl implements IceAdapter, DisposableBean {
   @VisibleForTesting
   void updateGameTypeFromGameInfo(GameLaunchResponse gameLaunchMessage) {
     gameType = gameLaunchMessage.getGameType();
+    // The built-in network started without waiting for a connection, possibly before this arrived; the game asks for
+    // its lobby only later.
+    if (iceAdapterProxy == builtInNetwork) {
+      setLobbyInitMode();
+    }
   }
 
   @Override
@@ -486,8 +517,15 @@ public class IceAdapterImpl implements IceAdapter, DisposableBean {
   }
 
   @Override
+  public List<String> gameArguments() {
+    return iceAdapterProxy == builtInNetwork ? builtInNetwork.gameArguments() : List.of();
+  }
+
+  @Override
   public void stop() {
-    iceAdapterProxy.quit();
+    IceAdapterApi stopping = iceAdapterProxy;
+    iceAdapterProxy = adapterProcessProxy;
+    stopping.quit();
     JsonRpcPeer closingPeer = peer;
     peer = null;
     if (closingPeer != null) {

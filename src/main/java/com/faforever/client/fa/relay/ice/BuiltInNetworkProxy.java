@@ -1,12 +1,7 @@
 package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.domain.server.PlayerInfo;
-import com.faforever.client.fa.GameFullNotifier;
-import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.player.PlayerService;
-import com.faforever.client.remote.FafServerAccessor;
-import com.faforever.commons.api.dto.CoturnServer;
-import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
 import com.faforever.commons.lobby.MessageTarget;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -35,8 +30,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
@@ -44,16 +39,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * The game's own network: no adapter process. The client serves GPGNet to the game itself and passes the lobby server's
- * game messages (JoinGame, HostGame, ConnectToPeer, DisconnectFromPeer, IceMsg) to it, and the game's messages to the
- * lobby server, over the client's own lobby connection. The game runs the ICE links to the other players, which connect
- * to it as to an ICE adapter.
+ * Stands in for the ICE adapter process when the game runs its own network: the client serves GPGNet to the game
+ * itself and sends it the lobby server's messages (JoinGame, HostGame, ConnectToPeer, DisconnectFromPeer, IceMsg). The
+ * game's messages go back through {@link IceAdapterCallbacks}, as the adapter process's do. The game runs the ICE links
+ * to the other players, which connect to it as to an ICE adapter.
  */
 @Component
 @Lazy
 @Slf4j
 @RequiredArgsConstructor
-public class NativeIceAdapter implements IceAdapter {
+class BuiltInNetworkProxy implements IceAdapterApi {
 
   private static final byte ARG_INT = 0;
   private static final byte ARG_STRING = 1;
@@ -76,11 +71,7 @@ public class NativeIceAdapter implements IceAdapter {
   static final int MAX_QUEUED_MESSAGES = 1024;
 
   private final PlayerService playerService;
-  private final FafServerAccessor fafServerAccessor;
-  private final IceServerMapper iceServerMapper;
   private final ObjectMapper objectMapper;
-  @Lazy
-  private final GameFullNotifier gameFullNotifier;
 
   private final Object sendLock = new Object();
   // Counts start and stop calls, so each start has its own value: a port bound or a connection made for an earlier
@@ -90,73 +81,18 @@ public class NativeIceAdapter implements IceAdapter {
   private boolean gameConnected;
   private volatile boolean active;
   private volatile boolean forceRelay;
+  private volatile boolean autoLobby;
   private volatile String iceServersJson = "[]";
   private volatile DisposableServer server;
   private volatile Connection gameConnection;
-  private volatile GameType gameType;
   private Sinks.Many<byte[]> toGame;
 
-  @Override
-  public void setGameType(GameType gameType) {
-    this.gameType = gameType;
-  }
-
-  @Override
-  public void joinGame(String remotePlayerLogin, int remotePlayerId) {
-    send("JoinGame", remotePlayerLogin, remotePlayerId);
-  }
-
-  @Override
-  public void hostGame(String mapName) {
-    send("HostGame", mapName);
-  }
-
-  @Override
-  public void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer) {
-    send("ConnectToPeer", remotePlayerLogin, remotePlayerId, offer ? OFFER : NO_OFFER);
-  }
-
-  @Override
-  public void disconnectFromPeer(int remotePlayerId) {
-    send("DisconnectFromPeer", remotePlayerId);
-  }
-
-  @Override
-  public void iceMsg(int remotePlayerId, Object message) {
-    String text;
-    try {
-      text = iceMessageText(message);
-    } catch (IllegalArgumentException e) {
-      log.warn("Native network: dropping an ICE message from {} that can't be written", remotePlayerId, e);
-      return;
-    }
-    send("IceMsg", remotePlayerId, text);
-  }
-
-  /** The game runs its own peer links; with force relay it offers only relayed candidates. */
-  @Override
-  public List<String> gameArguments() {
-    return forceRelay ? List.of("/nativenet", "/nativenetrelay") : List.of("/nativenet");
-  }
-
-  @Override
-  public void onIceAdapterStateChanged(String newState) {
-    // The game has no adapter state to report; its link states are in the game log.
-  }
-
-  @Override
-  public void onGpgGameMessage(GpgGameOutboundMessage message) {
-    if ("GameFull".equals(message.getCommand())) {
-      gameFullNotifier.onGameFull();
-      return;
-    }
-    // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
-    fafServerAccessor.sendGpgMessage(message);
-  }
-
-  @Override
-  public CompletableFuture<Integer> start(int gameId, boolean forceRelay) {
-    stop();
+  /**
+   * Opens the GPGNet port for the game and gives its number; the game's messages go to these callbacks. A start that
+   * is stopped, or replaced by another, while its port opens fails with {@link StoppedWhileOpeningException}.
+   */
+  CompletableFuture<Integer> start(int gameId, boolean forceRelay, IceAdapterCallbacks callbacks) {
+    quit();
     int startGeneration;
     synchronized (sendLock) {
       startGeneration = generation.incrementAndGet();
@@ -176,16 +112,16 @@ public class NativeIceAdapter implements IceAdapter {
                         } else {
                           replaced = server;
                           server = bound;
-                          log.info("Native network: GPGNet on port {} for game {}", bound.port(), gameId);
+                          log.info("Built-in network: GPGNet on port {} for game {}", bound.port(), gameId);
                         }
                       }
                       if (replaced != null) {
-                        log.debug("Native network: closing GPGNet port {}, opened for a start that was stopped", replaced.port());
+                        log.debug("Built-in network: closing GPGNet port {}, opened for a start that was stopped", replaced.port());
                         replaced.dispose();
                       }
                     })
-                    .doOnUnbound(bound -> log.debug("Native network: GPGNet port {} closed", bound.port()))
-                    .handle((inbound, outbound) -> serveGame(inbound, outbound, startGeneration))
+                    .doOnUnbound(bound -> log.debug("Built-in network: GPGNet port {} closed", bound.port()))
+                    .handle((inbound, outbound) -> serveGame(inbound, outbound, startGeneration, callbacks))
                     .bind()
                     .flatMap(bound -> startGeneration == generation.get()
                         ? Mono.just(bound.port())
@@ -193,18 +129,24 @@ public class NativeIceAdapter implements IceAdapter {
                     .toFuture();
   }
 
+  /** The game runs its own peer links; with force relay it offers only relayed candidates. */
+  List<String> gameArguments() {
+    return forceRelay ? List.of("/nativenet", "/nativenetrelay") : List.of("/nativenet");
+  }
+
   /** The start was stopped, or replaced by another one, while its port opened; that port is closed again. */
   static final class StoppedWhileOpeningException extends CancellationException {
     final int port;
 
     StoppedWhileOpeningException(int gameId, int port) {
-      super("Native network for game " + gameId + " was stopped while its GPGNet port opened");
+      super("Built-in network for game " + gameId + " was stopped while its GPGNet port opened");
       this.port = port;
     }
   }
 
+  /** Closes the game's connection and the GPGNet port. */
   @Override
-  public void stop() {
+  public void quit() {
     Connection connection;
     DisposableServer openServer;
     synchronized (sendLock) {
@@ -228,9 +170,58 @@ public class NativeIceAdapter implements IceAdapter {
   }
 
   @Override
-  public void setIceServers(Collection<CoturnServer> coturnServers) {
+  public void hostGame(String mapName) {
+    send("HostGame", mapName);
+  }
+
+  @Override
+  public void joinGame(String remotePlayerLogin, int remotePlayerId) {
+    send("JoinGame", remotePlayerLogin, remotePlayerId);
+  }
+
+  @Override
+  public void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer) {
+    send("ConnectToPeer", remotePlayerLogin, remotePlayerId, offer ? OFFER : NO_OFFER);
+  }
+
+  @Override
+  public void disconnectFromPeer(int remotePlayerId) {
+    send("DisconnectFromPeer", remotePlayerId);
+  }
+
+  @Override
+  public void setLobbyInitMode(String mode) {
+    autoLobby = "auto".equals(mode);
+  }
+
+  @Override
+  public void iceMsg(int remotePlayerId, Object message) {
+    String text;
     try {
-      iceServersJson = objectMapper.writeValueAsString(iceServerMapper.map(coturnServers));
+      text = iceMessageText(message);
+    } catch (IllegalArgumentException e) {
+      log.warn("Built-in network: dropping an ICE message from {} that can't be written", remotePlayerId, e);
+      return;
+    }
+    send("IceMsg", remotePlayerId, text);
+  }
+
+  @Override
+  public void sendToGpgNet(String header, List<Object> chunks) {
+    send(header, chunks.toArray());
+  }
+
+  @Override
+  public Map<String, Object> status() {
+    synchronized (sendLock) {
+      return Map.of("gpgnet", Map.of("connected", toGame != null));
+    }
+  }
+
+  @Override
+  public void setIceServers(List<Map<String, Object>> iceServers) {
+    try {
+      iceServersJson = objectMapper.writeValueAsString(iceServers);
     } catch (JsonProcessingException e) {
       log.warn("Unable to write the ICE server list", e);
       iceServersJson = "[]";
@@ -243,11 +234,12 @@ public class NativeIceAdapter implements IceAdapter {
    * The game's connection: the first one after {@link #start}. Any later one, or one for a stopped start, is closed, so
    * no other program on the machine can take the game's place.
    */
-  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, int startGeneration) {
+  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, int startGeneration,
+                                    IceAdapterCallbacks callbacks) {
     Sinks.Many<byte[]> toThisGame = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(MAX_QUEUED_MESSAGES));
     synchronized (sendLock) {
       if (startGeneration != generation.get() || gameConnected) {
-        log.warn("Native network: refusing another GPGNet connection; the game is already connected");
+        log.warn("Built-in network: refusing another GPGNet connection; the game is already connected");
         return Mono.empty();
       }
       gameConnected = true;
@@ -271,11 +263,11 @@ public class NativeIceAdapter implements IceAdapter {
                                  })
                                  .receiveObject()
                                  .cast(GpgGameOutboundMessage.class)
-                                 .doOnNext(this::onMessageFromGame)
-                                 .doOnComplete(() -> log.info("Native network: the game closed GPGNet"))
+                                 .doOnNext(message -> onMessageFromGame(message, callbacks))
+                                 .doOnComplete(() -> log.info("Built-in network: the game closed GPGNet"))
                                  .doOnError(throwable -> {
                                    if (active) {
-                                     log.warn("Native network: GPGNet failed", throwable);
+                                     log.warn("Built-in network: GPGNet failed", throwable);
                                    }
                                  })
                                  .onErrorComplete()
@@ -292,18 +284,18 @@ public class NativeIceAdapter implements IceAdapter {
     return Mono.when(fromGame, outbound.sendByteArray(toThisGame.asFlux()).then());
   }
 
-  private void onMessageFromGame(GpgGameOutboundMessage message) {
-    log.debug("Message from game: '{}' '{}'", message.getCommand(), message.getArgs());
+  private void onMessageFromGame(GpgGameOutboundMessage message, IceAdapterCallbacks callbacks) {
     if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Idle")) {
       sendLobbySetup();
     }
-    onGpgGameMessage(message);
+    // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
+    callbacks.onGpgNetMessageReceived(message.getCommand(), message.getArgs());
   }
 
   private void sendLobbySetup() {
     PlayerInfo player = playerService.getCurrentPlayer();
     send("IceServers", iceServersJson);
-    int initMode = gameType == GameType.MATCHMAKER ? LOBBY_INIT_MODE_AUTO : LOBBY_INIT_MODE_NORMAL;
+    int initMode = autoLobby ? LOBBY_INIT_MODE_AUTO : LOBBY_INIT_MODE_NORMAL;
     send("CreateLobby", initMode, ANY_GAME_PORT, player.getUsername(), player.getId(), NAT_TRAVERSAL_PROVIDER);
   }
 
@@ -316,12 +308,12 @@ public class NativeIceAdapter implements IceAdapter {
       }
       Sinks.EmitResult result = toGame.tryEmitNext(frame);
       if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
-        log.warn("Native network: the game hasn't read its last {} messages; closing GPGNet", MAX_QUEUED_MESSAGES);
+        log.warn("Built-in network: the game hasn't read its last {} messages; closing GPGNet", MAX_QUEUED_MESSAGES);
         toGame = null;
         notReading = gameConnection;
         gameConnection = null;
       } else if (result.isFailure()) {
-        log.warn("Native network: unable to send {} to the game: {}", command, result);
+        log.warn("Built-in network: unable to send {} to the game: {}", command, result);
       }
     }
     if (notReading != null) {

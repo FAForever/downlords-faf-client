@@ -1,7 +1,6 @@
 package com.faforever.client.fa.relay.ice;
 
 import com.faforever.commons.api.dto.CoturnServer;
-import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
 
 import java.util.Collection;
@@ -23,20 +22,7 @@ public interface IceAdapter {
 
   void setIceServers(Collection<CoturnServer> coturnServers);
 
-  /** The type of the game about to start, before {@link #start}. */
-  void setGameType(GameType gameType);
-
-  void joinGame(String remotePlayerLogin, int remotePlayerId);
-
-  void hostGame(String mapName);
-
-  void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer);
-
-  void disconnectFromPeer(int remotePlayerId);
-
-  void iceMsg(int remotePlayerId, Object message);
-
-  /** What the game's command line needs for this network, after {@link #start}. */
+  /** What the game's command line needs for the network chosen by {@link #start}. */
   default List<String> gameArguments() {
     return List.of();
   }
