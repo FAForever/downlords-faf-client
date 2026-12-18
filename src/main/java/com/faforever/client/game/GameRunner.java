@@ -166,13 +166,16 @@ public class GameRunner implements InitializingBean {
     // Its network starts and its game file preparation have settled, whether they succeeded or not.
     private final CompletableFuture<Void> workSettled = new CompletableFuture<>();
     private final CompletableFuture<Void> finished;
+    // An online game, the only kind a kill notice from the server ends before its game runs.
+    private final boolean online;
     // A matchmaker game, the only kind that cancelling the matchmaker search ends.
     private final boolean matchmade;
     // Guarded by this.
     private Throwable endedBy;
     private Process game;
 
-    PendingLaunch(boolean matchmade, CompletableFuture<Void> finished) {
+    PendingLaunch(boolean online, boolean matchmade, CompletableFuture<Void> finished) {
+      this.online = online;
       this.matchmade = matchmade;
       this.finished = finished;
     }
@@ -196,6 +199,10 @@ public class GameRunner implements InitializingBean {
       beforeStoppingGame.run();
       game.destroy();
       return true;
+    }
+
+    synchronized boolean hasGame() {
+      return game != null;
     }
 
     synchronized boolean ended() {
@@ -276,7 +283,7 @@ public class GameRunner implements InitializingBean {
   private CompletableFuture<Void> startOnlineGame(GameLaunchResponse gameLaunchResponse,
                                                   Supplier<CompletableFuture<Void>> preparation) {
     CompletableFuture<Void> finished = new CompletableFuture<>();
-    PendingLaunch pending = new PendingLaunch(gameLaunchResponse.getGameType() == GameType.MATCHMAKER, finished);
+    PendingLaunch pending = new PendingLaunch(true, gameLaunchResponse.getGameType() == GameType.MATCHMAKER, finished);
     // Taking the slot publishes the launch in the same step, so ending it is never lost.
     if (!pendingLaunch.compareAndSet(null, pending)) {
       GameAlreadyStartingException refused = new GameAlreadyStartingException(gameLaunchResponse.getUid());
@@ -533,10 +540,10 @@ public class GameRunner implements InitializingBean {
 
   /** Takes the game slot for a tutorial or offline game, so it can't overlap an online launch; null when taken. */
   private PendingLaunch claimOfflineSlot() {
-    PendingLaunch pending = new PendingLaunch(false, new CompletableFuture<>());
+    PendingLaunch pending = new PendingLaunch(false, false, new CompletableFuture<>());
     pending.networksStarted.complete(null);
-    pending.workSettled.complete(null);
-    if (!pendingLaunch.compareAndSet(null, pending)) {
+    // A host or join request still preparing its own game files keeps them.
+    if (customRequestInFlight() || !pendingLaunch.compareAndSet(null, pending)) {
       log.info("A game is being started or played, ignoring offline game launch");
       notificationService.addImmediateWarnNotification("game.gameRunning");
       return null;
@@ -545,6 +552,7 @@ public class GameRunner implements InitializingBean {
   }
 
   private void releaseSlot(PendingLaunch pending) {
+    pending.workSettled.complete(null);
     pendingLaunch.compareAndSet(pending, null);
     pending.finished.complete(null);
   }
@@ -670,7 +678,7 @@ public class GameRunner implements InitializingBean {
     return running.get();
   }
 
-  /** Whether an online game is being started or played, until its cleanup is over. */
+  /** Whether a game holds the game slot: an online, tutorial or offline game being started or played. */
   public boolean isLaunching() {
     return pendingLaunch.get() != null;
   }
@@ -801,7 +809,9 @@ public class GameRunner implements InitializingBean {
     Process game = process.get();
     // The launch stops its game under the lock that starts it, also before the client knows that game as running.
     PendingLaunch pending = pendingLaunch.get();
-    if (pending != null && (endLaunch(pending, reason) || game != null && pending.started(game))) {
+    // An offline game that is still preparing isn't the server's to end; one whose game has started is stopped.
+    boolean endable = pending != null && (pending.online || pending.hasGame());
+    if (endable && (endLaunch(pending, reason) || game != null && pending.started(game))) {
       // Stopped now, or its game was stopped or has exited already.
       return;
     }
@@ -833,14 +843,29 @@ public class GameRunner implements InitializingBean {
     CompletableFuture<Void> updateTutorialFuture;
     try {
       downloadMapFuture = mapService.downloadIfNecessary(mapFolderName).toFuture();
-      updateTutorialFuture = featuredModService.updateFeaturedModToLatest(TUTORIALS.getTechnicalName(), false);
+      // After a search's early update, so the two don't write the game files at once.
+      updateTutorialFuture = searchFileUpdateSettled().thenCompose(
+          _ -> featuredModService.updateFeaturedModToLatest(TUTORIALS.getTechnicalName(), false));
     } catch (RuntimeException e) {
       releaseSlot(slot);
       throw e;
     }
+    // Ending the launch or a failed update doesn't wait for the map; the slot is kept until the update settles.
+    updateTutorialFuture.whenComplete((_, failure) -> {
+      slot.workSettled.complete(null);
+      if (failure != null) {
+        slot.end(failure, () -> gameKilled = true);
+      }
+    });
+    CompletableFuture.allOf(updateTutorialFuture, downloadMapFuture).whenComplete((_, failure) -> {
+      if (failure == null) {
+        slot.ready.complete(null);
+      } else {
+        slot.ready.completeExceptionally(failure);
+      }
+    });
 
-    CompletableFuture.allOf(updateTutorialFuture, downloadMapFuture)
-                     .thenApply(_ -> slot.startGame(
+    slot.ready.thenApply(_ -> slot.startGame(
                          () -> forgedAllianceLaunchService.launchOfflineGame(technicalMapName)))
                      .whenCompleteAsync((process, _) -> {
                        if (process != null) {
@@ -882,6 +907,7 @@ public class GameRunner implements InitializingBean {
     if (slot == null) {
       return;
     }
+    slot.workSettled.complete(null);
     CompletableFuture.supplyAsync(() -> slot.startGame(() -> forgedAllianceLaunchService.launchOfflineGame(null)))
                      .whenCompleteAsync((process, _) -> {
                        if (process != null) {

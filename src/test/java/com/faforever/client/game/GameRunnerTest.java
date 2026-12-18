@@ -1500,6 +1500,110 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void aKillNoticeLeavesATutorialThatIsStillPreparing() throws Exception {
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.empty());
+    CompletableFuture<Void> tutorialUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(tutorialUpdate);
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+    tutorialUpdate.complete(null);
+
+    verify(forgedAllianceLaunchService).launchOfflineGame("tut");
+  }
+
+  @Test
+  public void aTutorialWhoseUpdateFailsFreesTheSlotWithoutWaitingForItsMap() throws Exception {
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.never());
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(
+        CompletableFuture.failedFuture(new IOException("update failed")));
+
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+
+    assertFalse(instance.isLaunching());
+    verify(forgedAllianceLaunchService, never()).launchOfflineGame(any());
+  }
+
+  @Test
+  public void aHostRequestReplacesATutorialWhoseMapIsStillDownloading() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.never()).thenReturn(Mono.empty());
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+
+    instance.host(newGameInfo);
+
+    verify(fafServerAccessor).requestHostGame(newGameInfo);
+    verify(forgedAllianceLaunchService, never()).launchOfflineGame(any());
+  }
+
+  @Test
+  public void aMapThatArrivesAfterTheTutorialWasReplacedDoesntStartIt() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Void> tutorialMap = new CompletableFuture<>();
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.fromFuture(tutorialMap)).thenReturn(Mono.empty());
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+    instance.host(newGameInfo);
+
+    tutorialMap.complete(null);
+
+    verify(forgedAllianceLaunchService, never()).launchOfflineGame(any());
+  }
+
+  @Test
+  public void aKillStopsATutorialWhoseGameStartedBeforeTheClientKnowsItAsRunning() throws Exception {
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.empty());
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(completedFuture(null));
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.isAlive()).thenReturn(true);
+    // The client takes the started game over as running only on the FX thread, which waits here.
+    List<Runnable> waitingForFx = new ArrayList<>();
+    doAnswer(invocation -> waitingForFx.add(invocation.getArgument(0))).when(fxApplicationThreadExecutor).execute(any());
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+    verify(forgedAllianceLaunchService).launchOfflineGame("tut");
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    verify(process).destroy();
+  }
+
+  @Test
+  public void aTutorialWaitsForAStoppedSearchsEarlyUpdateBeforeItsOwn() throws Exception {
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(new CompletableFuture<>());
+    CompletableFuture<Void> earlyUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(earlyUpdate)
+                                                                          .thenReturn(completedFuture(null));
+    when(mapService.downloadIfNecessary(any())).thenReturn(Mono.empty());
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    instance.startSearchMatchmaker();
+    instance.stopSearchMatchmaker();
+
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+    verify(featuredModService, never()).updateFeaturedModToLatest(KnownFeaturedMod.TUTORIALS.getTechnicalName(), false);
+    earlyUpdate.complete(null);
+
+    verify(featuredModService).updateFeaturedModToLatest(KnownFeaturedMod.TUTORIALS.getTechnicalName(), false);
+    verify(forgedAllianceLaunchService).launchOfflineGame("tut");
+  }
+
+  @Test
+  public void aTutorialDoesntStartWhileAHostRequestPreparesItsFiles() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().get();
+    mockHostGame(newGameInfo);
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(new CompletableFuture<>());
+    instance.host(newGameInfo);
+
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+
+    verify(notificationService).addImmediateWarnNotification("game.gameRunning");
+    verify(featuredModService).updateFeaturedModToLatest(any(), anyBoolean());
+  }
+
+  @Test
   public void aMatchedLaunchWhoseFileUpdateFailsEndsWithoutWaitingForTheMap() throws Exception {
     GameLaunchResponse matched = GameLaunchMessageBuilder.create()
                                                          .defaultValues()
