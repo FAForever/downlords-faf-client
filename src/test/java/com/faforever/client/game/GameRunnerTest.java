@@ -1571,6 +1571,88 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void aTutorialAfterAHostRequestCancelledByAPasswordJoinWaitsForTheHostsUpdate() throws Exception {
+    NewGameInfo newGameInfo = NewGameInfoBuilder.create().defaultValues().featuredModName("fafdevelop").get();
+    mockHostGame(newGameInfo);
+    CompletableFuture<Void> hostUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(hostUpdate)
+                                                                          .thenReturn(completedFuture(null));
+    when(forgedAllianceLaunchService.launchOfflineGame(any())).thenReturn(process);
+    StageHolder.setStage(mock(Stage.class));
+    when(uiService.loadFxml("theme/enter_password.fxml")).thenReturn(enterPasswordController);
+    instance.host(newGameInfo);
+    // The join stops at the password dialog, having cancelled the host request; the host's update goes on.
+    instance.join(GameInfoBuilder.create().defaultValues().passwordProtected(true).get());
+
+    instance.launchTutorial(Instancio.create(MapVersion.class), "tut");
+    verify(featuredModService, never()).updateFeaturedModToLatest(KnownFeaturedMod.TUTORIALS.getTechnicalName(), false);
+    hostUpdate.complete(null);
+
+    verify(featuredModService).updateFeaturedModToLatest(KnownFeaturedMod.TUTORIALS.getTechnicalName(), false);
+    verify(fafServerAccessor, never()).requestHostGame(any());
+  }
+
+  @Test
+  public void aMatchedLaunchThatFailsToStartKeepsTheSlotUntilItsUpdateSettles() throws Exception {
+    GameLaunchResponse matched = GameLaunchMessageBuilder.create()
+                                                         .defaultValues()
+                                                         .gameType(GameType.MATCHMAKER)
+                                                         .mapName("bad_map")
+                                                         .get();
+    mockMatchmakerGame(matched);
+    when(mapService.downloadIfNecessary("bad_map")).thenThrow(new IllegalStateException("bad vault url"));
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    CompletableFuture<Void> matchedUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(completedFuture(null))
+                                                                          .thenReturn(matchedUpdate);
+    instance.startSearchMatchmaker();
+
+    matchFound.complete(matched);
+    assertTrue(instance.isLaunching());
+    matchedUpdate.complete(null);
+
+    assertFalse(instance.isLaunching());
+  }
+
+  @Test
+  public void aMatchedLaunchThatFailsToStartFreesTheSlotWhenItsUpdateFails() throws Exception {
+    GameLaunchResponse matched = GameLaunchMessageBuilder.create()
+                                                         .defaultValues()
+                                                         .gameType(GameType.MATCHMAKER)
+                                                         .mapName("bad_map")
+                                                         .get();
+    mockMatchmakerGame(matched);
+    when(mapService.downloadIfNecessary("bad_map")).thenThrow(new IllegalStateException("bad vault url"));
+    CompletableFuture<GameLaunchResponse> matchFound = new CompletableFuture<>();
+    when(fafServerAccessor.startSearchMatchmaker()).thenReturn(matchFound);
+    CompletableFuture<Void> matchedUpdate = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(completedFuture(null))
+                                                                          .thenReturn(matchedUpdate);
+    instance.startSearchMatchmaker();
+    matchFound.complete(matched);
+
+    matchedUpdate.completeExceptionally(new IOException("update failed"));
+
+    assertFalse(instance.isLaunching());
+  }
+
+  @Test
+  public void gameFileUpdatesRunOneAfterAnother() {
+    CompletableFuture<Void> first = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(any(), anyBoolean())).thenReturn(first)
+                                                                          .thenReturn(completedFuture(null));
+
+    instance.updateGameFiles("faf");
+    CompletableFuture<Void> second = instance.updateGameFiles("fafdevelop");
+    verify(featuredModService, never()).updateFeaturedModToLatest("fafdevelop", false);
+    first.completeExceptionally(new IOException("update failed"));
+
+    verify(featuredModService).updateFeaturedModToLatest("fafdevelop", false);
+    assertTrue(second.isDone());
+  }
+
+  @Test
   public void aTutorialWaitsForAStoppedSearchsEarlyUpdateBeforeItsOwn() throws Exception {
     when(fafServerAccessor.startSearchMatchmaker()).thenReturn(new CompletableFuture<>());
     CompletableFuture<Void> earlyUpdate = new CompletableFuture<>();

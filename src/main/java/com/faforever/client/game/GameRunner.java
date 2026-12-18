@@ -142,8 +142,10 @@ public class GameRunner implements InitializingBean {
   private CompletableFuture<Void> matchmakerFuture;
   // Read off the FX thread when a match arrives.
   private volatile CompletableFuture<Void> customGameFuture;
-  // The game file updates matchmaker searches started early, each after the one before; they can outlive a search.
-  private volatile CompletableFuture<Void> searchFileUpdate = completedFuture(null);
+  // The last featured-mod update; each update starts after the one before it has settled, so no two write the shared
+  // game files at once, also when the request that started one was cancelled meanwhile. Guarded by fileUpdateLock.
+  private final Object fileUpdateLock = new Object();
+  private CompletableFuture<Void> lastFileUpdate = completedFuture(null);
   private volatile boolean gameKilled;
   // The online launch, from its launch response until its cleanup is over: the one game slot, and how that launch
   // and its game are ended, also before the client knows the game as running. Launch requests aren't exclusive while
@@ -290,14 +292,20 @@ public class GameRunner implements InitializingBean {
       log.info(refused.getMessage());
       return CompletableFuture.failedFuture(refused);
     }
+    CompletableFuture<Void> started = null;
     CompletableFuture<Void> game;
     try {
-      game = launchGame(gameLaunchResponse, pending, preparation.get());
+      started = preparation.get();
+      game = launchGame(gameLaunchResponse, pending, started);
     } catch (RuntimeException e) {
-      pending.networksStarted.complete(null);
-      pending.workSettled.complete(null);
-      pendingLaunch.compareAndSet(pending, null);
-      finished.complete(null);
+      // A preparation that started keeps the slot until it settles, so no other launch prepares under it.
+      CompletableFuture<Void> settled = started == null ? completedFuture(null) : started.handle((_, _) -> null);
+      settled.whenComplete((_, _) -> {
+        pending.networksStarted.complete(null);
+        pending.workSettled.complete(null);
+        pendingLaunch.compareAndSet(pending, null);
+        finished.complete(null);
+      });
       throw e;
     }
     return game.whenComplete((_, _) -> {
@@ -405,8 +413,7 @@ public class GameRunner implements InitializingBean {
   CompletableFuture<Void> prepareAndLaunchGameWhenReady(String featuredModName, Set<String> simModUids,
                                                         @Nullable String mapFolderName,
                                                         Supplier<CompletableFuture<GameLaunchResponse>> gameLaunchSupplier) {
-    CompletableFuture<Void> updateFeaturedModFuture = featuredModService.updateFeaturedModToLatest(featuredModName,
-                                                                                                   false);
+    CompletableFuture<Void> updateFeaturedModFuture = updateGameFiles(featuredModName);
 
     CompletableFuture<Void> installSimModsFuture = simModUids.isEmpty() ? completedFuture(
         null) : modService.downloadAndEnableMods(simModUids).toFuture();
@@ -439,11 +446,8 @@ public class GameRunner implements InitializingBean {
       return;
     }
 
-    // The replaced launch is over, the server told, and a stopped search's file update done, before this game's
-    // files are prepared.
-    CompletableFuture<Void> filesFree = endPendingLaunch("another game is being hosted").thenCompose(
-        _ -> searchFileUpdateSettled());
-    customGameFuture = filesFree.thenCompose(_ -> {
+    // The replaced launch is over, and the server told, before this game is asked for.
+    customGameFuture = endPendingLaunch("another game is being hosted").thenCompose(_ -> {
       requireLatestCustomRequest(request);
       return prepareAndLaunchGameWhenReady(newGameInfo.featuredModName(), newGameInfo.simMods(), newGameInfo.map(),
                                            () -> {
@@ -511,11 +515,8 @@ public class GameRunner implements InitializingBean {
     log.info("Joining game: '{}' ({})", game.getTitle(), game.getId());
 
     Set<String> simModUIds = game.getSimMods().keySet();
-    // The replaced launch is over, the server told, and a stopped search's file update done, before this game's
-    // files are prepared.
-    CompletableFuture<Void> filesFree = endPendingLaunch("another game is being joined").thenCompose(
-        _ -> searchFileUpdateSettled());
-    customGameFuture = filesFree.thenCompose(_ -> {
+    // The replaced launch is over, and the server told, before this game is asked for.
+    customGameFuture = endPendingLaunch("another game is being joined").thenCompose(_ -> {
       requireLatestCustomRequest(request);
       return prepareAndLaunchGameWhenReady(game.getFeaturedMod(), simModUIds, game.getMapFolderName(), () -> {
         requireLatestCustomRequest(request);
@@ -557,9 +558,17 @@ public class GameRunner implements InitializingBean {
     pending.finished.complete(null);
   }
 
-  /** Settles once a search's early game file update is over, so a host or join request doesn't prepare under it. */
-  private CompletableFuture<Void> searchFileUpdateSettled() {
-    return searchFileUpdate.handle((_, _) -> null);
+  /**
+   * Brings a featured mod's game files up to date once every earlier update has settled; every update of the shared
+   * game files goes through here.
+   */
+  public CompletableFuture<Void> updateGameFiles(String featuredModName) {
+    synchronized (fileUpdateLock) {
+      CompletableFuture<Void> update = lastFileUpdate.handle((_, _) -> null).thenCompose(
+          _ -> featuredModService.updateFeaturedModToLatest(featuredModName, false));
+      lastFileUpdate = update;
+      return update;
+    }
   }
 
   private boolean customRequestInFlight() {
@@ -625,11 +634,7 @@ public class GameRunner implements InitializingBean {
     // started or requested, and again by the matched launch once it holds the game slot, which is quick when nothing
     // changed. A match that arrives while another launch holds the slot is refused without touching the files.
     boolean filesFree = pendingLaunch.get() == null && !customRequestInFlight();
-    // It starts after an earlier search's update is over, so the record of updates covers every one still running.
-    CompletableFuture<Void> earlyUpdate = searchFileUpdateSettled().thenCompose(
-        _ -> filesFree ? featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false) : completedFuture(
-            null));
-    searchFileUpdate = earlyUpdate;
+    CompletableFuture<Void> earlyUpdate = filesFree ? updateGameFiles(FAF.getTechnicalName()) : completedFuture(null);
     matchmakerFuture = earlyUpdate.thenCompose(_ -> match).thenCompose(response -> {
       requireLatestSearch(search);
       // A host or join request that is still preparing its own game files keeps them: one game at a time.
@@ -639,7 +644,7 @@ public class GameRunner implements InitializingBean {
       // Checked again once the launch holds the slot: a stop from then on finds the launch and ends it.
       return startOnlineGame(response, () -> {
         requireLatestSearch(search);
-        return featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false);
+        return updateGameFiles(FAF.getTechnicalName());
       });
     });
 
@@ -843,9 +848,7 @@ public class GameRunner implements InitializingBean {
     CompletableFuture<Void> updateTutorialFuture;
     try {
       downloadMapFuture = mapService.downloadIfNecessary(mapFolderName).toFuture();
-      // After a search's early update, so the two don't write the game files at once.
-      updateTutorialFuture = searchFileUpdateSettled().thenCompose(
-          _ -> featuredModService.updateFeaturedModToLatest(TUTORIALS.getTechnicalName(), false));
+      updateTutorialFuture = updateGameFiles(TUTORIALS.getTechnicalName());
     } catch (RuntimeException e) {
       releaseSlot(slot);
       throw e;
