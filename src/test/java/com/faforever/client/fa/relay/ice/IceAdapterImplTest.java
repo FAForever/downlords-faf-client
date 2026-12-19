@@ -160,34 +160,6 @@ public class IceAdapterImplTest extends ServiceTest {
   }
 
   @Test
-  public void testAResponseForAnotherGameDoesntChangeTheLobbyMode() throws Exception {
-    startBuiltIn();
-
-    instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().uid(2).gameType(GameType.MATCHMAKER).get());
-
-    verify(builtInNetwork, never()).setLobbyInitMode("auto");
-  }
-
-  @Test
-  public void testAResponseForAnotherGameBeforeStartDoesntChangeTheLobbyMode() throws Exception {
-    instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().uid(1).gameType(GameType.MATCHMAKER).get());
-    instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().uid(2).gameType(GameType.CUSTOM).get());
-
-    startBuiltIn();
-
-    verify(builtInNetwork).setLobbyInitMode("auto");
-  }
-
-  @Test
-  public void testALateDisconnectFromAnAdapterProcessDoesntStopTheBuiltInNetwork() throws Exception {
-    startBuiltIn();
-
-    instance.onIceAdapterStateChanged("Disconnected");
-
-    verify(builtInNetwork, never()).quit();
-  }
-
-  @Test
   public void testTheAdapterProcessGivesTheGameNoArguments() {
     assertEquals(List.of(), instance.gameArguments());
   }

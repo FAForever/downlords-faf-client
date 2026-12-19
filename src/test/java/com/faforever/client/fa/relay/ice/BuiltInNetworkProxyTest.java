@@ -282,6 +282,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
 
   @Test
   public void testRelayOnlyIsPassedToTheGame() throws Exception {
+    instance.quit();
     instance.start(2001, true, callbacks).get();
 
     assertEquals(List.of("/nativenet", "/nativenetrelay"), instance.gameArguments());
@@ -306,7 +307,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testAnIceServerListThatCantBeWrittenIsNotSent() throws Exception {
+  public void testAnIceServerListThatCantBeWrittenFailsAndIsNotSent() throws Exception {
     ObjectMapper failing = mock(ObjectMapper.class);
     when(failing.writeValueAsString(any())).thenThrow(new com.fasterxml.jackson.core.JsonGenerationException("broken", (com.fasterxml.jackson.core.JsonGenerator) null));
     BuiltInNetworkProxy adapter = new BuiltInNetworkProxy(playerService, failing);
@@ -324,7 +325,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
       server.setUsername("0:1234");
       server.setCredential("secret");
       server.setUrls(Set.of(URI.create("turn://relay.example:3478")));
-      adapter.setIceServers(iceServers(server));
+      List<Map<String, Object>> list = iceServers(server);
+      assertThrows(IllegalArgumentException.class, () -> adapter.setIceServers(list));
 
       other.setSoTimeout(500);
       assertThrows(SocketTimeoutException.class, in::readInt);
@@ -389,6 +391,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     server.setCredential("secret");
     server.setUrls(Set.of(URI.create("turn://relay.example:3478")));
     instance.setIceServers(iceServers(server));
+    instance.quit();
     game.close();
 
     int port = instance.start(2003, false, callbacks).get();
@@ -400,16 +403,17 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testStopWhileThePortOpensClosesThePort() throws Exception {
+  public void testStopWhileThePortOpensFailsTheStartOrClosesItsPort() throws Exception {
     CompletableFuture<Integer> opening = instance.start(2004, false, callbacks);
     instance.quit();
 
     // The start either failed while its port opened, or opened it before the stop closed it.
     Throwable failure = failureOf(opening);
-    int port = failure == null
-        ? opening.join()
-        : assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, failure).port;
-    assertPortCloses(port);
+    if (failure == null) {
+      assertPortCloses(opening.join());
+    } else {
+      assertInstanceOf(IllegalStateException.class, failure);
+    }
   }
 
   @Test
@@ -457,21 +461,10 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testOverlappingStartsLeaveOnlyTheLastPortOpen() throws Exception {
-    game.close();
-    CompletableFuture<Integer> earlier = instance.start(2005, false, callbacks);
-    CompletableFuture<Integer> later = instance.start(2006, false, callbacks);
+  public void testAStartWhileStartedFailsAndLeavesTheGamesConnection() throws Exception {
+    CompletableFuture<Integer> second = instance.start(2005, false, callbacks);
 
-    int port = later.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
-    // The earlier start either failed while its port opened, or opened it before the later start closed it.
-    Throwable earlierFailure = failureOf(earlier);
-    int earlierPort = earlierFailure == null
-        ? earlier.join()
-        : assertInstanceOf(BuiltInNetworkProxy.StoppedWhileOpeningException.class, earlierFailure).port;
-    assertPortCloses(earlierPort);
-
-    game = new Socket(InetAddress.getLoopbackAddress(), port);
-    fromClient = new DataInputStream(game.getInputStream());
+    assertInstanceOf(IllegalStateException.class, failureOf(second));
     sendFromGame("GameState", "Idle");
     assertEquals(List.of("IceServers", "[]"), readMessage());
   }

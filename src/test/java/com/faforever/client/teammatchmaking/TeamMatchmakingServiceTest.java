@@ -9,6 +9,7 @@ import com.faforever.client.builders.PlayerInfoBuilder;
 import com.faforever.client.domain.server.MatchmakerQueueInfo;
 import com.faforever.client.domain.server.PartyInfo.PartyMember;
 import com.faforever.client.domain.server.PlayerInfo;
+import com.faforever.client.featuredmod.FeaturedModService;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
 import com.faforever.client.game.GameRunner;
 import com.faforever.client.game.GameService;
@@ -82,6 +83,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -96,6 +98,8 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
 
   @Mock
   private MapService mapService;
+  @Mock
+  private FeaturedModService featuredModService;
   @Mock
   private PlayerService playerService;
   @Mock
@@ -475,7 +479,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
     when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
-    when(gameRunner.updateGameFiles(anyString())).thenReturn(
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
     Boolean success = instance.joinQueues().join();
@@ -499,7 +503,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
 
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
-    when(gameRunner.updateGameFiles(anyString())).thenReturn(
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
     Boolean success = instance.joinQueues().join();
@@ -518,7 +522,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
 
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
-    when(gameRunner.updateGameFiles(anyString())).thenReturn(
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
     Boolean success = instance.joinQueues().join();
@@ -553,7 +557,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
     when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.error(new Exception()));
-    when(gameRunner.updateGameFiles(anyString())).thenReturn(
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
     Boolean success = instance.joinQueues().join();
@@ -566,7 +570,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   @Test
   public void testJoinQueuesFailed() {
     MatchmakerQueueInfo queue = new MatchmakerQueueInfo();
-    when(gameRunner.updateGameFiles(anyString())).thenReturn(
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.failedFuture(new Exception()));
     when(gameRunner.isRunning()).thenReturn(false);
 
@@ -584,17 +588,6 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     Boolean success = instance.joinQueues().join();
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    assertThat(success, is(false));
-  }
-
-  @Test
-  public void testJoinQueueWhileGameStarting() {
-    when(gameRunner.isLaunching()).thenReturn(true);
-
-    Boolean success = instance.joinQueues().join();
-
-    verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(fafServerAccessor, never()).gameMatchmaking(any(), any());
     assertThat(success, is(false));
   }
 

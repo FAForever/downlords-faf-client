@@ -8,6 +8,7 @@ import com.faforever.client.domain.server.PartyInfo;
 import com.faforever.client.domain.server.PartyInfo.PartyMember;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.exception.NotifiableException;
+import com.faforever.client.featuredmod.FeaturedModService;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
 import com.faforever.client.fx.JavaFxUtil;
 import com.faforever.client.fx.SimpleChangeListener;
@@ -99,6 +100,7 @@ import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
 public class TeamMatchmakingService implements InitializingBean {
 
   private final MapService mapService;
+  private final FeaturedModService featuredModService;
   private final PlayerService playerService;
   private final NotificationService notificationService;
   private final ChatService chatService;
@@ -454,8 +456,8 @@ public class TeamMatchmakingService implements InitializingBean {
       return CompletableFuture.completedFuture(false);
     }
 
-    if (gameRunner.isRunning() || gameRunner.isLaunching()) {
-      log.debug("Game is starting or running, ignoring tmm queue join request");
+    if (gameRunner.isRunning()) {
+      log.debug("Game is running, ignoring tmm queue join request");
       notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameAlreadyRunning.message");
       return CompletableFuture.completedFuture(false);
     }
@@ -466,24 +468,23 @@ public class TeamMatchmakingService implements InitializingBean {
       return CompletableFuture.completedFuture(false);
     }
 
-    // Through the game runner, after any other update of the shared game files has settled.
-    return gameRunner.updateGameFiles(FAF.getTechnicalName())
-                     .thenCompose(aVoid -> validQueues.stream()
-                                                      .map(this::joinQueue)
-                                                      .reduce((future1, future2) -> future1.thenCombine(future2,
-                                                                                                        (result1, result2) -> result1 || result2))
-                                                      .orElse(CompletableFuture.completedFuture(false)))
-                     .exceptionally(throwable -> {
-                       throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
-                       log.error("Unable to join queues", throwable);
-                       if (throwable instanceof NotifiableException notifiableException) {
-                         notificationService.addErrorNotification(notifiableException);
-                       } else {
-                         notificationService.addImmediateErrorNotification(throwable,
-                                                                           "teammatchmaking.couldNotStart");
-                       }
-                       return false;
-                     });
+    return featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false)
+                             .thenCompose(aVoid -> validQueues.stream()
+                                                              .map(this::joinQueue)
+                                                              .reduce((future1, future2) -> future1.thenCombine(future2,
+                                                                                                                (result1, result2) -> result1 || result2))
+                                                              .orElse(CompletableFuture.completedFuture(false)))
+                             .exceptionally(throwable -> {
+                               throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
+                               log.error("Unable to join queues", throwable);
+                               if (throwable instanceof NotifiableException notifiableException) {
+                                 notificationService.addErrorNotification(notifiableException);
+                               } else {
+                                 notificationService.addImmediateErrorNotification(throwable,
+                                                                                   "teammatchmaking.couldNotStart");
+                               }
+                               return false;
+                             });
   }
 
   public void leaveQueues() {

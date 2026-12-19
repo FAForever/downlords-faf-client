@@ -34,11 +34,8 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -127,18 +124,18 @@ public class IceServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testAReleaseQueryThatDoesntAnswerFallsBackToTheLocalAdapter() throws Exception {
-    // The port takes the connection but never answers.
-    try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
-      clientProperties.getIceAdapter()
-                      .setQueryLatestVersionUrl("http://127.0.0.1:" + silent.getLocalPort() + "/releases/latest");
-      Path localAdapter = dataPrefs.getIceAdapterDirectory().resolve("faf-ice-adapter-3.3.14.jar");
-      Files.createDirectories(localAdapter.getParent());
-      Files.createFile(localAdapter);
-      instance.releaseQueryTimeout = Duration.ofMillis(300);
+  public void testBuiltInHasNoAdapterToDownload() throws Exception {
+    Files.createDirectories(dataPrefs.getBinDirectory());
+    TestExecutables.write(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE), true,
+                          RebuiltEngineExecutable.BUILT_IN_NETWORK_GPGNET);
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
+    Path localAdapter = dataPrefs.getIceAdapterDirectory().resolve("faf-ice-adapter-3.3.14.jar");
+    Files.createDirectories(localAdapter.getParent());
+    Files.createFile(localAdapter);
 
-      assertEquals(localAdapter, instance.getNewestIceAdapter(false).block(Duration.ofSeconds(10)));
-    }
+    StepVerifier.create(instance.getNewestIceAdapter(false)).verifyError(IllegalStateException.class);
+    assertEquals(Optional.empty(), instance.findNewestLocalIceAdapterJar());
+    assertEquals(0, mockGitHub.getRequestCount());
   }
 
   @Test

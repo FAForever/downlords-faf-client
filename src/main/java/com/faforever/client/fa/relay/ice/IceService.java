@@ -27,7 +27,6 @@ import reactor.core.publisher.Mono;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -55,8 +54,6 @@ public class IceService {
   private static final String AOT_CACHE_FILE_EXTENSION = ".aot";
   private static final String AOT_TRAINING_FILE_EXTENSION = ".training";
   private static final String AOT_FILENAME_PREFIX = "faf-ice-adapter-";
-  // The release queries have no timeout of their own; when one passes this, the newest local adapter is used, and a
-  // launch waiting for the adapter isn't held up.
 
   private final ClientProperties clientProperties;
   private final DataPrefs dataPrefs;
@@ -65,11 +62,6 @@ public class IceService {
   private final TaskService taskService;
   private final WebClient defaultWebClient;
   private final ObjectFactory<DownloadIceAdapterTask> downloadIceAdapterTaskFactory;
-
-  // The release queries have no timeout of their own; when one passes this, the newest local adapter is used, and a
-  // launch waiting for the adapter isn't held up.
-  @VisibleForTesting
-  Duration releaseQueryTimeout = Duration.ofSeconds(30);
 
   private record IceAdapterArtifactConfig(
       String latestVersionUrl,
@@ -84,7 +76,6 @@ public class IceService {
     return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
   }
 
-  /** Whether the game's exe can run its own network while the client serves GPGNet, instead of an ICE adapter. */
   public boolean isBuiltInNetworkSupported() {
     return RebuiltEngineExecutable.takesBuiltInNetwork(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE));
   }
@@ -97,29 +88,29 @@ public class IceService {
     };
   }
 
-  private IceAdapterArtifactConfig getArtifactConfig() {
+  private Optional<IceAdapterArtifactConfig> getArtifactConfig() {
     return switch (getEffectiveIceAdapterType()) {
-      // With the built-in network no adapter is downloaded or started; the Java adapter is what it falls back to.
-      case JAVA, BUILT_IN -> new IceAdapterArtifactConfig(
+      case JAVA -> Optional.of(new IceAdapterArtifactConfig(
           clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
           clientProperties.getIceAdapter().getQueryReleasesUrl(),
           clientProperties.getIceAdapter().getDownloadUrlFormats(),
           ICE_ADAPTER_JAR_FILENAME_FORMAT,
           ICE_ADAPTER_JAR_FILENAME_PATTERN,
           false
-      );
+      ));
       case JUICE -> {
         boolean posix = operatingSystem instanceof OsPosix;
         ClientProperties.JuiceIceAdapter juiceProperties = clientProperties.getJuiceIceAdapter();
-        yield new IceAdapterArtifactConfig(
+        yield Optional.of(new IceAdapterArtifactConfig(
             juiceProperties.getQueryLatestVersionUrl(),
             juiceProperties.getQueryReleasesUrl(),
             posix ? juiceProperties.getLinuxDownloadUrlFormats() : juiceProperties.getWindowsDownloadUrlFormats(),
             posix ? JUICE_LINUX_FILENAME_FORMAT : JUICE_WINDOWS_FILENAME_FORMAT,
             posix ? JUICE_LINUX_FILENAME_PATTERN : JUICE_WINDOWS_FILENAME_PATTERN,
             posix
-        );
+        ));
       }
+      case BUILT_IN -> Optional.empty();
     };
   }
 
@@ -132,7 +123,11 @@ public class IceService {
    */
   @Cacheable(value = CacheNames.ICE_ADAPTER, key = "#root.target.effectiveIceAdapterType.name() + ':' + #usePreRelease", sync = true)
   public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
-    IceAdapterArtifactConfig config = getArtifactConfig();
+    Optional<IceAdapterArtifactConfig> artifactConfig = getArtifactConfig();
+    if (artifactConfig.isEmpty()) {
+      return Mono.error(new IllegalStateException("The built-in network uses no ICE adapter"));
+    }
+    IceAdapterArtifactConfig config = artifactConfig.get();
 
     Mono<String> latestVersion = usePreRelease
         ? queryLatestVersionIncludingPreReleases(config.releasesUrl())
@@ -158,7 +153,6 @@ public class IceService {
                            .accept(MediaType.parseMediaType("application/vnd.github.v3+json"))
                            .retrieve()
                            .bodyToMono(GitHubRelease.class)
-                           .timeout(releaseQueryTimeout)
                            .map(GitHubRelease::getTagName)
                            .switchIfEmpty(Mono.error(new IllegalStateException("No ICE adapter release found")));
   }
@@ -180,13 +174,12 @@ public class IceService {
                            .map(GitHubRelease::getTagName)
                            .reduce((first, second) -> new ComparableVersion(first).compareTo(
                                new ComparableVersion(second)) >= 0 ? first : second)
-                           .timeout(releaseQueryTimeout)
                            .switchIfEmpty(Mono.error(new IllegalStateException("No ICE adapter release found")));
   }
 
   @VisibleForTesting
   Optional<Path> findNewestLocalIceAdapterJar() {
-    return findNewestLocalIceAdapter(getArtifactConfig());
+    return getArtifactConfig().flatMap(this::findNewestLocalIceAdapter);
   }
 
   private Optional<Path> findNewestLocalIceAdapter(IceAdapterArtifactConfig config) {
@@ -284,7 +277,8 @@ public class IceService {
 
   @VisibleForTesting
   Mono<Void> downloadIceAdapterIfNecessary(String version, Path iceAdapterJar) {
-    return downloadIceAdapterIfNecessary(getArtifactConfig(), version, iceAdapterJar);
+    return getArtifactConfig().map(config -> downloadIceAdapterIfNecessary(config, version, iceAdapterJar))
+                              .orElseGet(Mono::empty);
   }
 
   private Mono<Void> downloadIceAdapterIfNecessary(IceAdapterArtifactConfig config, String version, Path artifactPath) {
