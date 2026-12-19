@@ -64,23 +64,30 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -197,7 +204,7 @@ public class GameRunnerTest extends ServiceTest {
     if (mapName != null) {
       lenient().when(mapService.downloadIfNecessary(any())).thenReturn(Mono.empty());
     }
-    lenient().when(forgedAllianceLaunchService.launchOnlineGame(any(), anyInt(), anyInt())).thenReturn(process);
+    lenient().when(forgedAllianceLaunchService.launchOnlineGame(any(), anyInt(), anyInt(), anyList())).thenReturn(process);
     lenient().when(replayServer.start(anyInt())).thenReturn(completedFuture(LOCAL_REPLAY_PORT));
     lenient().when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(completedFuture(GPG_PORT));
     lenient().when(coturnService.getIceSession(anyInt()))
@@ -215,6 +222,39 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void testIceServersThatCantBeSetStartNoGameAndStopTheNetwork() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    doAnswer(invocation -> invocation.<Supplier<CompletableFuture<Object>>>getArgument(1).get()).when(taskService)
+                                                                                         .submitFutureTask(anyString(), any());
+    doThrow(new IllegalArgumentException("Unable to write the ICE server list")).when(iceAdapter)
+                                                                                 .setIceServers(anyCollection());
+
+    CompletableFuture<Void> launch = instance.startOnlineGame(gameLaunchResponse);
+
+    Throwable cause = assertThrows(ExecutionException.class, () -> launch.get(10, TimeUnit.SECONDS)).getCause();
+    while (cause instanceof CompletionException && cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+    assertInstanceOf(IllegalArgumentException.class, cause);
+    verify(forgedAllianceLaunchService, never()).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(iceAdapter).stop();
+  }
+
+  @Test
+  public void testStartOnlineGamePassesTheNetworksGameArguments() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    when(process.onExit()).thenReturn(new CompletableFuture<>());
+    when(iceAdapter.gameArguments()).thenReturn(List.of("/nativenet"));
+
+    instance.startOnlineGame(gameLaunchResponse);
+
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT),
+                                                         eq(List.of("/nativenet")));
+  }
+
+  @Test
   public void testStartOnlineGlobalGame() throws Exception {
     GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
     mockStartGameProcess(gameLaunchResponse);
@@ -226,7 +266,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), anyList());
     GameParameters gameParameters = captor.getValue();
     Integer uid = gameParameters.uid();
 
@@ -271,7 +311,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), anyList());
     GameParameters gameParameters = captor.getValue();
 
     verify(leaderboardService).getActiveLeagueEntryForPlayer(any(), eq(gameParameters.leaderboard()));
@@ -296,7 +336,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startOnlineGame(gameLaunchResponse);
 
     ArgumentCaptor<GameParameters> captor = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
+    verify(forgedAllianceLaunchService).launchOnlineGame(captor.capture(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), anyList());
     GameParameters gameParameters = captor.getValue();
 
     verify(leaderboardService).getActiveLeagueEntryForPlayer(any(), eq(gameParameters.leaderboard()));
@@ -447,7 +487,7 @@ public class GameRunnerTest extends ServiceTest {
 
     instance.join(game);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestJoinGame(anyInt(), any());
   }
 
@@ -462,7 +502,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.join(game);
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestJoinGame(eq(game.getId()), any());
   }
 
@@ -483,7 +523,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestJoinGame(anyInt(), any());
   }
 
@@ -560,7 +600,7 @@ public class GameRunnerTest extends ServiceTest {
     PasswordEnteredListener listener = captor.getValue();
     listener.onPasswordEntered(game, "test", false);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestJoinGame(game.getId(), "test");
   }
 
@@ -589,7 +629,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.host(newGameInfo);
 
     verify(fafServerAccessor).requestHostGame(newGameInfo);
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT));
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), eq(GPG_PORT), eq(LOCAL_REPLAY_PORT), anyList());
   }
 
   @Test
@@ -602,7 +642,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.host(newGameInfo);
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestHostGame(newGameInfo);
   }
 
@@ -622,7 +662,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).requestHostGame(newGameInfo);
   }
 
@@ -654,7 +694,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startSearchMatchmaker();
 
     verify(fafServerAccessor).startSearchMatchmaker();
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
@@ -666,7 +706,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.startSearchMatchmaker();
 
     verify(notificationService).addImmediateWarnNotification(anyString());
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).startSearchMatchmaker();
   }
 
@@ -685,7 +725,7 @@ public class GameRunnerTest extends ServiceTest {
     when(preferencesService.hasValidGamePath()).thenReturn(true);
     pathChosenFuture.complete(null);
 
-    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt());
+    verify(forgedAllianceLaunchService).launchOnlineGame(any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).startSearchMatchmaker();
   }
 

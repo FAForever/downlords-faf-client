@@ -34,6 +34,21 @@ public class LaunchCommandBuilderTest extends ServiceTest {
   }
 
   @Test
+  public void testNetworkArgsFollowTheGpgNetAddressWhole() {
+    List<String> command = defaultBuilder().localGpgPort(1234)
+                                           .networkArgs(List.of("/nativenet", "/a b"))
+                                           .build();
+
+    int gpgnet = command.indexOf("/gpgnet");
+    assertEquals(List.of("/gpgnet", "127.0.0.1:1234", "/nativenet", "/a b"), command.subList(gpgnet, gpgnet + 4));
+  }
+
+  @Test
+  public void testNoNetworkArgsWithoutGpgNet() {
+    assertEquals(-1, defaultBuilder().networkArgs(List.of("/nativenet")).build().indexOf("/nativenet"));
+  }
+
+  @Test
   public void testExecutableNullThrowsException() throws Exception {
     assertThrows(IllegalStateException.class, () -> defaultBuilder().executable(null).build());
   }

@@ -4,6 +4,7 @@ import com.faforever.commons.api.dto.CoturnServer;
 import com.faforever.commons.lobby.GpgGameOutboundMessage;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -20,4 +21,9 @@ public interface IceAdapter {
   void stop();
 
   void setIceServers(Collection<CoturnServer> coturnServers);
+
+  /** What the game's command line needs for the network chosen by {@link #start}. */
+  default List<String> gameArguments() {
+    return List.of();
+  }
 }
