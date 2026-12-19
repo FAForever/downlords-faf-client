@@ -32,9 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Stands in for the ICE adapter process when the game runs its own network: the client serves GPGNet to the game
@@ -67,32 +67,32 @@ class BuiltInNetworkProxy implements IceAdapterApi {
   // Messages waiting for the game to read them. A lobby sends far fewer; a game that stops reading has its connection
   // closed instead of the client holding everything sent to it.
   static final int MAX_QUEUED_MESSAGES = 1024;
-  // Messages from the lobby server kept until the game reports its lobby: half the queue, so sending them then leaves
-  // room for the game's setup messages.
-  static final int MAX_HELD_MESSAGES = MAX_QUEUED_MESSAGES / 2;
 
   private final PlayerService playerService;
   private final ObjectMapper objectMapper;
 
   private final Object lock = new Object();
   // Guarded by lock: set by start, cleared by quit. A connection or a port of an earlier start sees another one here.
-  private Object currentStart;
-  // Guarded by lock: whether the game has connected. Only that first connection is served.
-  private boolean gameConnected;
-  // Guarded by lock: whether the game has reported its lobby. The lobby server's messages wait for it, in order, as the
-  // ICE adapter holds them.
-  private boolean inLobby;
-  private final List<byte[]> untilLobby = new ArrayList<>();
+  private Start currentStart;
   private volatile boolean forceRelay;
   private volatile boolean autoLobby;
   private volatile String iceServersJson = "[]";
-  private DisposableServer server;
-  private Connection gameConnection;
-  private Sinks.Many<byte[]> toGame;
+
+  /** One start: its port, and the game's connection with the messages queued for it. */
+  private static final class Start {
+    private final Sinks.Many<byte[]> toGame = Sinks.many().unicast()
+                                                   .onBackpressureBuffer(new ArrayBlockingQueue<>(MAX_QUEUED_MESSAGES));
+    // Guarded by lock.
+    private DisposableServer server;
+    // Guarded by lock: whether the game has connected. Only that first connection is served.
+    private boolean gameConnected;
+    // Guarded by lock: the game's connection while it is open.
+    private Connection gameConnection;
+  }
 
   /** Opens the GPGNet port for the game and gives its number; the game's messages go to these callbacks. */
   CompletableFuture<Integer> start(int gameId, boolean forceRelay, IceAdapterCallbacks callbacks) {
-    Object thisStart = new Object();
+    Start thisStart = new Start();
     synchronized (lock) {
       if (currentStart != null) {
         return CompletableFuture.failedFuture(new IllegalStateException("The built-in network is already started"));
@@ -101,9 +101,6 @@ class BuiltInNetworkProxy implements IceAdapterApi {
       this.forceRelay = forceRelay;
       // A game's TURN credentials are its own: until setIceServers gives this game's, the game gets none.
       iceServersJson = "[]";
-      gameConnected = false;
-      inLobby = false;
-      untilLobby.clear();
     }
     return TcpServer.create()
                     .bindAddress(() -> new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
@@ -115,7 +112,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
                       synchronized (lock) {
                         stopped = currentStart != thisStart;
                         if (!stopped) {
-                          server = bound;
+                          thisStart.server = bound;
                         }
                       }
                       if (stopped) {
@@ -139,16 +136,16 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     Connection connection;
     DisposableServer openServer;
     synchronized (lock) {
-      currentStart = null;
-      untilLobby.clear();
-      if (toGame != null) {
-        toGame.tryEmitComplete();
-        toGame = null;
+      Start start = currentStart;
+      if (start == null) {
+        return;
       }
-      connection = gameConnection;
-      gameConnection = null;
-      openServer = server;
-      server = null;
+      currentStart = null;
+      start.toGame.tryEmitComplete();
+      connection = start.gameConnection;
+      start.gameConnection = null;
+      openServer = start.server;
+      start.server = null;
     }
     if (connection != null) {
       connection.dispose();
@@ -160,22 +157,22 @@ class BuiltInNetworkProxy implements IceAdapterApi {
 
   @Override
   public void hostGame(String mapName) {
-    sendInLobby("HostGame", mapName);
+    send("HostGame", mapName);
   }
 
   @Override
   public void joinGame(String remotePlayerLogin, int remotePlayerId) {
-    sendInLobby("JoinGame", remotePlayerLogin, remotePlayerId);
+    send("JoinGame", remotePlayerLogin, remotePlayerId);
   }
 
   @Override
   public void connectToPeer(String remotePlayerLogin, int remotePlayerId, boolean offer) {
-    sendInLobby("ConnectToPeer", remotePlayerLogin, remotePlayerId, offer ? OFFER : NO_OFFER);
+    send("ConnectToPeer", remotePlayerLogin, remotePlayerId, offer ? OFFER : NO_OFFER);
   }
 
   @Override
   public void disconnectFromPeer(int remotePlayerId) {
-    sendInLobby("DisconnectFromPeer", remotePlayerId);
+    send("DisconnectFromPeer", remotePlayerId);
   }
 
   @Override
@@ -192,18 +189,18 @@ class BuiltInNetworkProxy implements IceAdapterApi {
       log.warn("Built-in network: dropping an ICE message from {} that can't be written", remotePlayerId, e);
       return;
     }
-    sendInLobby("IceMsg", remotePlayerId, text);
+    send("IceMsg", remotePlayerId, text);
   }
 
   @Override
   public void sendToGpgNet(String header, List<Object> chunks) {
-    sendInLobby(header, chunks.toArray());
+    send(header, chunks.toArray());
   }
 
   @Override
   public Map<String, Object> status() {
     synchronized (lock) {
-      return Map.of("gpgnet", Map.of("connected", toGame != null));
+      return Map.of("gpgnet", Map.of("connected", currentStart != null && currentStart.gameConnection != null));
     }
   }
 
@@ -222,34 +219,20 @@ class BuiltInNetworkProxy implements IceAdapterApi {
    * The game's connection: the first one after {@link #start}. Any later one is closed, so no other program on the
    * machine can take the game's place.
    */
-  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, Object thisStart,
+  private Publisher<Void> serveGame(NettyInbound inbound, NettyOutbound outbound, Start thisStart,
                                     IceAdapterCallbacks callbacks) {
-    Sinks.Many<byte[]> toThisGame = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(MAX_QUEUED_MESSAGES));
+    Connection connection = connectionOf(inbound);
     synchronized (lock) {
-      if (currentStart != thisStart || gameConnected) {
+      if (currentStart != thisStart || thisStart.gameConnected) {
         log.warn("Built-in network: refusing a GPGNet connection; the game is already connected or its start was stopped");
         return Mono.empty();
       }
-      gameConnected = true;
-      toGame = toThisGame;
+      thisStart.gameConnected = true;
+      thisStart.gameConnection = connection;
     }
+    connection.addHandlerLast("gpgnet", new GpgNetDecoder());
 
-    Mono<Void> fromGame = inbound.withConnection(connection -> {
-                                   boolean closed;
-                                   synchronized (lock) {
-                                     // Also closed when its messages overflowed before the connection was known here.
-                                     closed = !Objects.equals(toGame, toThisGame);
-                                     if (!closed) {
-                                       gameConnection = connection;
-                                     }
-                                   }
-                                   if (closed) {
-                                     connection.dispose();
-                                     return;
-                                   }
-                                   connection.addHandlerLast("gpgnet", new GpgNetDecoder());
-                                 })
-                                 .receiveObject()
+    Mono<Void> fromGame = inbound.receiveObject()
                                  .cast(GpgGameOutboundMessage.class)
                                  .doOnNext(message -> onMessageFromGame(message, callbacks))
                                  .doOnComplete(() -> log.info("Built-in network: the game closed GPGNet"))
@@ -257,15 +240,20 @@ class BuiltInNetworkProxy implements IceAdapterApi {
                                  .onErrorComplete()
                                  .doFinally(_ -> {
                                    synchronized (lock) {
-                                     if (Objects.equals(toGame, toThisGame)) {
-                                       toGame = null;
-                                     }
+                                     thisStart.gameConnection = null;
+                                     thisStart.toGame.tryEmitComplete();
                                    }
-                                   toThisGame.tryEmitComplete();
                                  })
                                  .then();
 
-    return Mono.when(fromGame, outbound.sendByteArray(toThisGame.asFlux()).then());
+    return Mono.when(fromGame, outbound.sendByteArray(thisStart.toGame.asFlux()).then());
+  }
+
+  /** The connection a handler serves; reactor-netty passes it to the callback at once. */
+  private static Connection connectionOf(NettyInbound inbound) {
+    AtomicReference<Connection> connection = new AtomicReference<>();
+    inbound.withConnection(connection::set);
+    return connection.get();
   }
 
   /** A failure here is logged, not passed on: it would end the game's GPGNet connection. */
@@ -273,8 +261,6 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     try {
       if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Idle")) {
         sendLobbySetup();
-      } else if ("GameState".equals(message.getCommand()) && message.getArgs().contains("Lobby")) {
-        enterLobby();
       }
       // The game's IceMsg carries its JSON as text, as the Java adapter sends it, so it goes to the server unchanged.
       callbacks.onGpgNetMessageReceived(message.getCommand(), message.getArgs());
@@ -289,98 +275,41 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     byte[] iceServers = encode("IceServers", iceServersJson);
     byte[] createLobby = encode("CreateLobby", initMode, ANY_GAME_PORT, player.getUsername(), player.getId(),
                                 NAT_TRAVERSAL_PROVIDER);
-    Connection notReading = null;
     synchronized (lock) {
-      if (currentStart == null || toGame == null) {
-        return;
+      if (currentStart != null && currentStart.gameConnection != null && emit(currentStart, "IceServers", iceServers)) {
+        emit(currentStart, "CreateLobby", createLobby);
       }
-      notReading = emit("IceServers", iceServers);
-      if (toGame != null) {
-        notReading = emit("CreateLobby", createLobby);
-      }
-    }
-    if (notReading != null) {
-      notReading.dispose();
     }
   }
 
+  /** Sends to the game while it is connected; the lobby server sends nothing before the game reports its lobby. */
   private void send(String command, Object... args) {
     byte[] frame = encode(command, args);
-    Connection notReading;
     synchronized (lock) {
-      if (currentStart == null || toGame == null) {
-        return;
+      if (currentStart != null && currentStart.gameConnection != null) {
+        emit(currentStart, command, frame);
       }
-      notReading = emit(command, frame);
-    }
-    if (notReading != null) {
-      notReading.dispose();
-    }
-  }
-
-  /** A message from the lobby server: sent once the game is in its lobby, kept until then. */
-  private void sendInLobby(String command, Object... args) {
-    byte[] frame = encode(command, args);
-    Connection notReading;
-    synchronized (lock) {
-      if (currentStart == null) {
-        return;
-      }
-      if (!inLobby) {
-        if (untilLobby.size() < MAX_HELD_MESSAGES) {
-          untilLobby.add(frame);
-        } else {
-          log.warn("Built-in network: dropping {}, the game hasn't reached its lobby", command);
-        }
-        return;
-      }
-      if (toGame == null) {
-        return;
-      }
-      notReading = emit(command, frame);
-    }
-    if (notReading != null) {
-      notReading.dispose();
-    }
-  }
-
-  private void enterLobby() {
-    Connection notReading = null;
-    synchronized (lock) {
-      if (currentStart == null || inLobby) {
-        return;
-      }
-      inLobby = true;
-      for (byte[] frame : untilLobby) {
-        if (toGame == null) {
-          break;
-        }
-        notReading = emit("a message kept for the lobby", frame);
-      }
-      untilLobby.clear();
-    }
-    if (notReading != null) {
-      notReading.dispose();
     }
   }
 
   /**
-   * Guarded by lock. Queues a message for the game; when the game hasn't read the last {@link #MAX_QUEUED_MESSAGES},
-   * stops sending and gives the connection to close.
+   * Guarded by lock. Queues a message for the game and says whether it was queued; a game that hasn't read the last
+   * {@link #MAX_QUEUED_MESSAGES} has its connection closed.
    */
-  private Connection emit(String command, byte[] frame) {
-    Sinks.EmitResult result = toGame.tryEmitNext(frame);
+  private boolean emit(Start start, String command, byte[] frame) {
+    Sinks.EmitResult result = start.toGame.tryEmitNext(frame);
     if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
       log.warn("Built-in network: the game hasn't read its last {} messages; closing GPGNet", MAX_QUEUED_MESSAGES);
-      toGame = null;
-      Connection notReading = gameConnection;
-      gameConnection = null;
-      return notReading;
+      Connection notReading = start.gameConnection;
+      start.gameConnection = null;
+      notReading.dispose();
+      return false;
     }
     if (result.isFailure()) {
       log.warn("Built-in network: unable to send {} to the game: {}", command, result);
+      return false;
     }
-    return null;
+    return true;
   }
 
   private String iceMessageText(Object record) {

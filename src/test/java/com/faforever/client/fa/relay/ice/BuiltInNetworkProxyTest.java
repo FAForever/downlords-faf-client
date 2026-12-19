@@ -417,34 +417,33 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testTheLobbyServersMessagesWaitForTheGamesLobby() throws Exception {
-    instance.hostGame("map");
-    instance.connectToPeer("other", 9, true);
+  public void testTheLobbyServersMessagesGoStraightToTheGame() throws Exception {
     sendFromGame("GameState", "Idle");
     assertEquals(List.of("IceServers", "[]"), readMessage());
     assertEquals("CreateLobby", readMessage().getFirst());
-    game.setSoTimeout(300);
-    assertThrows(SocketTimeoutException.class, fromClient::readInt);
 
-    sendFromGame("GameState", "Lobby");
+    instance.hostGame("map");
+    instance.connectToPeer("other", 9, true);
 
     assertEquals(List.of("HostGame", "map"), readMessage());
     assertEquals(List.of("ConnectToPeer", "other", 9, 1), readMessage());
   }
 
   @Test
-  public void testMessagesHeldBeyondTheLimitAreDroppedAndTheRestArrive() throws Exception {
-    for (int i = 0; i < BuiltInNetworkProxy.MAX_HELD_MESSAGES + 5; i++) {
-      instance.disconnectFromPeer(i);
-    }
+  public void testAMessageBeforeTheGameConnectsIsNotSentToIt() throws Exception {
+    instance.quit();
+    game.close();
+    int port = instance.start(2006, false, callbacks).get();
+    instance.hostGame("map");
+    game = new Socket(InetAddress.getLoopbackAddress(), port);
+    fromClient = new DataInputStream(game.getInputStream());
 
-    sendFromGame("GameState", "Lobby");
+    sendFromGame("GameState", "Idle");
 
-    for (int i = 0; i < BuiltInNetworkProxy.MAX_HELD_MESSAGES; i++) {
-      assertEquals(List.of("DisconnectFromPeer", i), readMessage());
-    }
-    instance.joinGame("host", 3);
-    assertEquals(List.of("JoinGame", "host", 3), readMessage());
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+    assertEquals("CreateLobby", readMessage().getFirst());
+    game.setSoTimeout(300);
+    assertThrows(SocketTimeoutException.class, fromClient::readInt);
   }
 
   @Test
@@ -452,11 +451,11 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     doThrow(new IllegalStateException("not connected")).when(callbacks).onGpgNetMessageReceived(eq("GameState"), any());
 
     sendFromGame("GameState", "Idle");
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+    assertEquals("CreateLobby", readMessage().getFirst());
     sendFromGame("GameState", "Lobby");
     instance.joinGame("host", 3);
 
-    assertEquals(List.of("IceServers", "[]"), readMessage());
-    assertEquals("CreateLobby", readMessage().getFirst());
     assertEquals(List.of("JoinGame", "host", 3), readMessage());
   }
 
