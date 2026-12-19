@@ -55,6 +55,43 @@ public class GeneratorCommandTest extends ServiceTest {
   }
 
   @Test
+  public void testNativeExecutableLaunchedDirectly() {
+    Path launcher = Path.of("neroxis-generator_1.0.0", "neroxis-generator.exe");
+    assertEquals(
+        List.of(launcher.toAbsolutePath().toString(), "--map-size", "512", "--spawn-count", "6", "--num-teams", "2"),
+        defaultBuilder().generatorExecutableFile(launcher).build().getCommand());
+  }
+
+  @Test
+  public void testNativeExecutableDoesNotRequireJava() {
+    Path launcher = Path.of("neroxis-generator_1.0.0", "bin", "neroxis-generator");
+    assertEquals(launcher.toAbsolutePath().toString(), defaultBuilder().javaExecutable(null)
+                                                                       .generatorExecutableFile(launcher)
+                                                                       .build()
+                                                                       .getCommand()
+                                                                       .getFirst());
+  }
+
+  @Test
+  public void testOutputFolderAdded() {
+    Path outputFolder = Path.of("maps");
+    assertEquals(List.of(JAVA_PATH.toAbsolutePath().toString(), "-jar",
+                         Path.of("mapGenerator_1.0.0.jar").toAbsolutePath().toString(), "--folder-path",
+                         outputFolder.toAbsolutePath().toString(), "--map-size", "512", "--spawn-count", "6",
+                         "--num-teams", "2"), defaultBuilder().outputFolder(outputFolder).build().getCommand());
+  }
+
+  @Test
+  public void testOutputFolderNotAddedWhenInCommandLineArgs() {
+    List<String> command = defaultBuilder().outputFolder(Path.of("maps"))
+                                           .commandLineArgs("--out-path custom")
+                                           .build()
+                                           .getCommand();
+    assertFalse(command.contains("--folder-path"));
+    assertTrue(command.containsAll(List.of("--out-path", "custom")));
+  }
+
+  @Test
   public void testFilePathNullThrowsException() {
     assertThrows(IllegalStateException.class, () -> defaultBuilder().generatorExecutableFile(null).build().getCommand());
   }

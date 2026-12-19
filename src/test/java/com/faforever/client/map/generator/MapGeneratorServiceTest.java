@@ -2,6 +2,7 @@ package com.faforever.client.map.generator;
 
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.config.ClientProperties.MapGenerator;
+import com.faforever.client.os.OsUnknown;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.task.CompletableTask;
@@ -97,7 +98,7 @@ public class MapGeneratorServiceTest extends ServiceTest {
     instance = new MapGeneratorService(taskService, clientProperties, forgedAlliancePrefs, dataPrefs, WebClient.builder()
                                                                                                                .build(),
                                        generateMapTaskFactory, downloadMapGeneratorTaskFactory,
-                                       generatorOptionsTaskFactory);
+                                       generatorOptionsTaskFactory, new OsUnknown());
 
     lenient().when(downloadMapGeneratorTask.getMono()).thenReturn(Mono.empty());
     // Make generateMapTask return a successful result with map name
@@ -181,6 +182,7 @@ public class MapGeneratorServiceTest extends ServiceTest {
     verify(generatorOptionsTask).setGeneratorExecutableFile(tempDirectory.resolve(MapGeneratorService.GENERATOR_EXECUTABLE_SUB_DIRECTORY).resolve(generatorExecutableName));
     verify(generatorOptionsTask).setVersion(versionGeneratorPresent);
     verify(generatorOptionsTask).setQuery("--styles");
+    verify(generatorOptionsTask).setGeneratorWorkingDirectory(null);
   }
 
   @Test

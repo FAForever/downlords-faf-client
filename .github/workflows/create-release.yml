@@ -145,4 +145,4 @@ jobs:
           aws s3 cp \
             ${{ steps.artifact_paths.outputs.WINDOWS_EXE }} \
             ${{ vars.R2_BUCKET_PATH }}/${{ steps.artifact_paths.outputs.WINDOWS_EXE_NAME }} \
-            --endpoint-url=${{ vars.R2_BUCKET_API_URL }}
+            --endpoint-url=${{ vars.R2_BUCKET_API_URL }} --region auto

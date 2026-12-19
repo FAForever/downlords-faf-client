@@ -55,7 +55,7 @@ mapstruct-processor = { module = "org.mapstruct:mapstruct-processor", version.re
 steamworks4j = { module = "com.code-disaster.steamworks4j:steamworks4j", version = "1.9.0" }
 controlsfx = { module = "org.controlsfx:controlsfx", version = "11.2.7" }
 javafxsvg = { module = "de.codecentric.centerdevice:javafxsvg", version = "1.3.0" }
-flowless = { module = "org.fxmisc.flowless:flowless", version = "0.7.4" }
+flowless = { module = "org.fxmisc.flowless:flowless", version = "0.7.5" }
 javassist = { module = "org.javassist:javassist", version = "3.33.0-GA" }
 checker-qual = { module = "org.checkerframework:checker-qual", version = "4.5.0" }
 fx2j-api = { module = "io.github.sheikah45.fx2j:fx2j-api", version.ref = "fx2j" }

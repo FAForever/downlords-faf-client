@@ -37,6 +37,10 @@ public class GenerateMapTask extends CompletableTask<List<String>> {
   private final ForgedAlliancePrefs forgedAlliancePrefs;
 
   private Path generatorExecutableFile;
+  /**
+   * Directory to run the generator from. If set, the maps directory is passed as output folder instead.
+   */
+  private Path generatorWorkingDirectory;
   private ComparableVersion version;
   private GeneratorOptions generatorOptions;
   private String mapName;
@@ -87,7 +91,12 @@ public class GenerateMapTask extends CompletableTask<List<String>> {
                              .commandLineArgs(generatorOptions.commandLineArgs());
     }
 
-    Path workingDirectory = forgedAlliancePrefs.getMapsDirectory();
+    Path mapsDirectory = forgedAlliancePrefs.getMapsDirectory();
+    Path workingDirectory = mapsDirectory;
+    if (generatorWorkingDirectory != null) {
+      workingDirectory = generatorWorkingDirectory;
+      generatorCommandBuilder.outputFolder(mapsDirectory);
+    }
 
     try {
       List<String> command = generatorCommandBuilder.build().getCommand();

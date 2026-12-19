@@ -103,4 +103,20 @@ public class DownloadIceAdapterTaskTest extends PlatformTest {
       assertEquals(List.of(), files.toList());
     }
   }
+
+  @Test
+  public void testCallWithCustomDownloadUrlFormats() throws Exception {
+    Path sourceDirectory = Files.createDirectories(tempDirectory.resolve("source"));
+    Path sourceFile = Files.writeString(sourceDirectory.resolve("juice-ice-adapter-v0.2.0-windows.exe"), "juice content");
+    Path targetFile = tempDirectory.resolve("download").resolve("juice-ice-adapter-v0.2.0-windows.exe");
+
+    instance.setVersion("v0.2.0");
+    instance.setTargetFile(targetFile);
+    instance.setDownloadUrlFormats(List.of(sourceDirectory.toUri() + "juice-ice-adapter-%1$s-windows.exe"));
+    instance.setExecutable(true);
+
+    instance.call();
+
+    assertEquals(Files.readString(sourceFile), Files.readString(targetFile));
+  }
 }
