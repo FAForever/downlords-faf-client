@@ -1,10 +1,12 @@
 package com.faforever.client.game;
 
 import com.faforever.client.api.FafApiAccessor;
+import com.faforever.client.builders.PlayerInfoBuilder;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
 import com.faforever.client.os.OsPosix;
+import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.test.ServiceTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,22 +17,34 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.text.MessageFormat;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Properties;
+import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -38,6 +52,7 @@ import static org.mockito.Mockito.when;
 public class DesyncReportServiceTest extends ServiceTest {
 
   private static final int GAME_ID = 424242;
+  private static final int PLAYER_ID = 7;
 
   @TempDir
   public Path logFolder;
@@ -53,12 +68,21 @@ public class DesyncReportServiceTest extends ServiceTest {
   private NotificationService notificationService;
   @Mock
   private I18n i18n;
+  @Mock
+  private PlayerService playerService;
   @Spy
   private ForgedAlliancePrefs forgedAlliancePrefs;
 
   @BeforeEach
   public void setUp() {
     lenient().when(operatingSystem.getLoggingDirectory()).thenReturn(logFolder);
+    signIn(PLAYER_ID);
+    instance.uploadScheduler = Schedulers.immediate();
+  }
+
+  private void signIn(Integer playerId) {
+    lenient().when(playerService.getCurrentPlayer())
+             .thenReturn(playerId == null ? null : PlayerInfoBuilder.create().defaultValues().id(playerId).get());
   }
 
   private Path writeReport(String name, int bytes) throws IOException {
@@ -92,7 +116,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     writeReport("desync_" + (GAME_ID + 1) + "_beat300_army0.zip", 10);
     forgedAlliancePrefs.setUploadDesyncReports(true);
 
-    instance.onGameEnded(GAME_ID, "title");
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
 
     verifyNoInteractions(fafApiAccessor, notificationService);
   }
@@ -103,7 +127,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     forgedAlliancePrefs.setUploadDesyncReports(true);
     when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(Mono.empty());
 
-    instance.onGameEnded(GAME_ID, "title");
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
 
     verify(fafApiAccessor).uploadFile(eq("/game/" + GAME_ID + "/desync/report"), eq(report), any(), any());
     assertFalse(Files.exists(report));
@@ -115,7 +139,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
     when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(Mono.empty());
 
-    instance.onGameEnded(GAME_ID, "title");
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
 
     verify(fafApiAccessor, never()).uploadFile(anyString(), any(), any(), any());
     ArgumentCaptor<PersistentNotification> captor = ArgumentCaptor.forClass(PersistentNotification.class);
@@ -136,7 +160,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(
         Mono.error(new IllegalStateException("422")));
 
-    instance.upload(GAME_ID, "title", report, true).block();
+    instance.upload(GAME_ID, "title", report, PLAYER_ID, true).block();
 
     assertTrue(Files.exists(report));
     verify(notificationService).addImmediateWarnNotification("game.desyncReport.failed", "title", report);
@@ -148,7 +172,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(
         Mono.error(new IllegalStateException("503")));
 
-    instance.upload(GAME_ID, "title", report, false).block();
+    instance.upload(GAME_ID, "title", report, PLAYER_ID, false).block();
 
     assertTrue(Files.exists(report));
     verifyNoInteractions(notificationService);
@@ -162,8 +186,8 @@ public class DesyncReportServiceTest extends ServiceTest {
       file.setLength(DesyncReportService.MAX_REPORT_BYTES + 1);
     }
 
-    instance.upload(GAME_ID, "title", empty, false).block();
-    instance.upload(GAME_ID, "title", large, true).block();
+    instance.upload(GAME_ID, "title", empty, PLAYER_ID, false).block();
+    instance.upload(GAME_ID, "title", large, PLAYER_ID, true).block();
 
     verifyNoInteractions(fafApiAccessor);
     assertTrue(Files.exists(empty));
@@ -181,7 +205,7 @@ public class DesyncReportServiceTest extends ServiceTest {
     forgedAlliancePrefs.setUploadDesyncReports(true);
     when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(Mono.empty());
 
-    instance.onGameEnded(GAME_ID, "title");
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
 
     verify(fafApiAccessor).uploadFile(anyString(), eq(newer), any(), any());
     assertFalse(Files.exists(newer));
@@ -197,7 +221,7 @@ public class DesyncReportServiceTest extends ServiceTest {
       Files.setLastModifiedTime(report, FileTime.fromMillis(1_000_000L * (i + 1)));
     }
 
-    instance.onGameEnded(GAME_ID, "title");
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
 
     for (int i = 0; i < count; i++) {
       boolean kept = i >= count - DesyncReportService.REPORTS_KEPT;
@@ -210,7 +234,7 @@ public class DesyncReportServiceTest extends ServiceTest {
   public void aReportGoneBeforeThePlayerSendsItSaysSo() {
     Path gone = logFolder.resolve("desync_" + GAME_ID + "_beat300_army0.zip");
 
-    instance.upload(GAME_ID, "title", gone, true).block();
+    instance.upload(GAME_ID, "title", gone, PLAYER_ID, true).block();
 
     verifyNoInteractions(fafApiAccessor);
     verify(notificationService).addImmediateWarnNotification("game.desyncReport.failed", "title", gone);
@@ -220,8 +244,137 @@ public class DesyncReportServiceTest extends ServiceTest {
   public void aGameWithoutTitleIsNamedByItsId() throws IOException {
     writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
 
-    instance.onGameEnded(GAME_ID, null);
+    instance.onGameEnded(GAME_ID, null, PLAYER_ID);
 
-    verify(i18n).get("game.desyncReport.ask", String.valueOf(GAME_ID));
+    verify(i18n).get("game.desyncReport.ask", String.valueOf(GAME_ID), GAME_ID);
+  }
+
+  @Test
+  public void gamesWithTheSameTitleKeepTheirOwnNotifications() throws IOException {
+    writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    writeReport("desync_" + (GAME_ID + 1) + "_beat300_army0.zip", 10);
+    Properties messages = new Properties();
+    try (InputStream in = getClass().getResourceAsStream("/i18n/messages.properties")) {
+      messages.load(in);
+    }
+    // The client's message source formats the text the same way
+    MessageFormat ask = new MessageFormat(messages.getProperty("game.desyncReport.ask"), Locale.US);
+    when(i18n.get(eq("game.desyncReport.ask"), any(Object[].class))).thenAnswer(invocation -> ask.format(
+        Arrays.copyOfRange(invocation.getArguments(), 1, invocation.getArguments().length)));
+
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
+    instance.onGameEnded(GAME_ID + 1, "title", PLAYER_ID);
+
+    ArgumentCaptor<PersistentNotification> captor = ArgumentCaptor.forClass(PersistentNotification.class);
+    verify(notificationService, times(2)).addNotification(captor.capture());
+    // NotificationService keeps persistent notifications in a TreeSet, which tells them apart by their text
+    assertEquals(2, new TreeSet<>(captor.getAllValues()).size());
+    assertTrue(captor.getAllValues().getFirst().text().contains("#" + GAME_ID + ")"),
+               captor.getAllValues().getFirst().text());
+  }
+
+  @Test
+  public void withTheSettingOnButThePlayerSignedOutThePlayerIsAsked() throws IOException {
+    Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    forgedAlliancePrefs.setUploadDesyncReports(true);
+    signIn(null);
+
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
+
+    verifyNoInteractions(fafApiAccessor);
+    verify(notificationService).addNotification(any(PersistentNotification.class));
+    assertTrue(Files.exists(report));
+  }
+
+  @Test
+  public void aSignInWhileTheReportWaitsSendsItUnderThatPlayerOnly() throws IOException {
+    Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(Mono.empty());
+    signIn(null);
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
+    ArgumentCaptor<PersistentNotification> captor = ArgumentCaptor.forClass(PersistentNotification.class);
+    verify(notificationService).addNotification(captor.capture());
+
+    signIn(PLAYER_ID);
+    captor.getValue().actions().getFirst().run();
+
+    verify(fafApiAccessor).uploadFile(anyString(), eq(report), any(), any());
+    assertFalse(Files.exists(report));
+  }
+
+  @Test
+  public void aGameStartedWithoutPlayerKeepsItsReport() throws IOException {
+    Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    forgedAlliancePrefs.setUploadDesyncReports(true);
+
+    instance.onGameEnded(GAME_ID, "title", null);
+
+    verifyNoInteractions(fafApiAccessor, notificationService);
+    assertTrue(Files.exists(report));
+  }
+
+  @Test
+  public void anotherAccountCannotSendTheReport() throws IOException {
+    Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    instance.onGameEnded(GAME_ID, "title", PLAYER_ID);
+    ArgumentCaptor<PersistentNotification> captor = ArgumentCaptor.forClass(PersistentNotification.class);
+    verify(notificationService).addNotification(captor.capture());
+
+    signIn(8);
+    captor.getValue().actions().getFirst().run();
+    signIn(null);
+    captor.getValue().actions().getFirst().run();
+
+    verifyNoInteractions(fafApiAccessor);
+    assertTrue(Files.exists(report));
+    verify(notificationService, times(2)).addImmediateWarnNotification("game.desyncReport.otherAccount", "title",
+                                                                       report);
+  }
+
+  @Test
+  public void theUploadDoesNotHoldUpTheGamesEnd() throws Exception {
+    Path report = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    forgedAlliancePrefs.setUploadDesyncReports(true);
+    instance.uploadScheduler = Schedulers.boundedElastic();
+    CountDownLatch authorized = new CountDownLatch(1);
+    // Like FafApiAccessor, which waits for authorization while it builds the request
+    when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenAnswer(invocation -> {
+      authorized.await();
+      return Mono.empty();
+    });
+
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> instance.onGameEnded(GAME_ID, "title", PLAYER_ID));
+
+    authorized.countDown();
+    verify(fafApiAccessor, timeout(5000)).uploadFile(anyString(), eq(report), any(), any());
+    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (Files.exists(report) && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertFalse(Files.exists(report));
+  }
+
+  @Test
+  public void aSentReportThatCannotBeDeletedSaysWhereItIs() throws IOException {
+    Path asked = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    Path automatic = writeReport("desync_" + (GAME_ID + 1) + "_beat300_army0.zip", 10);
+    // A folder that isn't empty can't be deleted on any system: put one where the report was while it is sent
+    when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenAnswer(invocation -> {
+      Path sent = invocation.getArgument(1);
+      Files.delete(sent);
+      Files.createDirectory(sent);
+      Files.write(sent.resolve("held"), new byte[1]);
+      return Mono.empty();
+    });
+
+    instance.upload(GAME_ID, "title", asked, PLAYER_ID, true).block();
+    // Also when the setting sent it without asking: nothing else would ever remove it
+    instance.upload(GAME_ID + 1, "title", automatic, PLAYER_ID, false).block();
+
+    assertTrue(Files.exists(asked));
+    assertTrue(Files.exists(automatic));
+    verify(notificationService, times(2)).addImmediateWarnNotification("game.desyncReport.sentNotDeleted", "title",
+                                                                       logFolder);
+    verify(notificationService, never()).addImmediateInfoNotification(anyString(), any());
   }
 }

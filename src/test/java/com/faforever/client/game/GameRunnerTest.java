@@ -295,7 +295,8 @@ public class GameRunnerTest extends ServiceTest {
     verify(fafServerAccessor).setPingIntervalSeconds(25);
     verify(fafServerAccessor).setTimeoutLoginReconnectSeconds(30);
     verify(notificationService).addNotification(any(PersistentNotification.class));
-    verify(desyncReportService).onGameEnded(eq(uid), any());
+    Integer playerId = playerService.getCurrentPlayer().getId();
+    verify(desyncReportService).onGameEnded(eq(uid), any(), eq(playerId));
     assertFalse(instance.isRunning());
     assertNull(instance.getRunningProcessId());
     assertNull(instance.getRunningGame());

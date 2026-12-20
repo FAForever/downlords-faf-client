@@ -182,6 +182,8 @@ public class GameRunner implements InitializingBean {
   @VisibleForTesting
   CompletableFuture<Void> startOnlineGame(GameLaunchResponse gameLaunchResponse) {
     int uid = gameLaunchResponse.getUid();
+    PlayerInfo player = playerService.getCurrentPlayer();
+    Integer playerId = player == null ? null : player.getId();
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
 
@@ -209,7 +211,7 @@ public class GameRunner implements InitializingBean {
                             .thenCompose(Process::onExit)
                             .thenAccept(finishedProcess -> {
                               handleTermination(finishedProcess);
-                              offerDesyncReport(uid);
+                              offerDesyncReport(uid, playerId);
                             })
                             .whenComplete((_, _) -> {
                               iceAdapter.stop();
@@ -466,9 +468,9 @@ public class GameRunner implements InitializingBean {
     }
   }
 
-  private void offerDesyncReport(int uid) {
+  private void offerDesyncReport(int uid, Integer playerId) {
     GameInfo game = getRunningGame();
-    desyncReportService.onGameEnded(uid, game == null ? null : game.getTitle());
+    desyncReportService.onGameEnded(uid, game == null ? null : game.getTitle(), playerId);
   }
 
   private void askForGameRate() {
