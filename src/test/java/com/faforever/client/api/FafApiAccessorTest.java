@@ -33,6 +33,7 @@ import org.mockito.Spy;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.testfx.util.WaitForAsyncUtils;
 import reactor.netty.http.client.HttpClient;
 import reactor.test.StepVerifier;
@@ -340,6 +341,17 @@ public class FafApiAccessorTest extends ServiceTest {
 
     StepVerifier.create(instance.postMultipartForm("/test/upload", new LinkedMultiValueMap<>()))
         .verifyError(ApiException.class);
+  }
+
+  @Test
+  public void badRequestAndUnprocessableWithoutBodyAreErrors() throws Exception {
+    prepareErrorResponse(400);
+    StepVerifier.create(instance.postMultipartForm("/test/upload", new LinkedMultiValueMap<>()))
+        .verifyError(WebClientResponseException.class);
+
+    prepareErrorResponse(422);
+    StepVerifier.create(instance.postMultipartForm("/test/upload", new LinkedMultiValueMap<>()))
+        .verifyError(WebClientResponseException.class);
   }
 
   @Test
