@@ -186,6 +186,21 @@ public class FafApiAccessor implements InitializingBean {
     return postMultipartForm(endpoint, multipartContent);
   }
 
+  /**
+   * As {@link #uploadFile}, but sent only with a token of user {@code userId}: if another account is signed in by
+   * then, it fails with {@link AccountMismatchException} and nothing is sent.
+   */
+  public Mono<Void> uploadFileAs(int userId, String endpoint, Path file, ByteCountListener listener,
+                                 java.util.Map<String, java.util.Map<String, ?>> params) {
+    MultiValueMap<String, Object> multipartContent = createFileMultipart(file, listener);
+    params.forEach(multipartContent::add);
+    return retrieveMonoWithErrorHandling(Void.class, apiWebClient.post()
+        .uri(endpoint)
+        .attribute(OAuthTokenFilter.REQUIRED_USER_ID, userId)
+        .contentType(MediaType.MULTIPART_FORM_DATA)
+        .bodyValue(multipartContent)).doOnSuccess(aVoid -> log.trace("Posted a file to {} as user {}", endpoint, userId));
+  }
+
   @NotNull
   private MultiValueMap<String, Object> createFileMultipart(Path file, ByteCountListener listener) {
     MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();

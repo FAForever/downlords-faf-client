@@ -1,5 +1,6 @@
 package com.faforever.client.game;
 
+import com.faforever.client.api.AccountMismatchException;
 import com.faforever.client.api.FafApiAccessor;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.notification.Action;
@@ -22,6 +23,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -93,7 +95,10 @@ public class DesyncReportService {
     return reports(REPORT_PREFIX + gameId + "_").stream().findFirst();
   }
 
-  /** Reports whose name starts with {@code prefix}, newest first. */
+  /**
+   * Reports whose name starts with {@code prefix}, newest first. A report deleted while they are listed (an upload of
+   * another game finishing) is left out.
+   */
   private List<Path> reports(String prefix) throws IOException {
     Path folder = operatingSystem.getLoggingDirectory();
     if (!Files.isDirectory(folder)) {
@@ -101,11 +106,17 @@ public class DesyncReportService {
     }
     try (Stream<Path> files = Files.list(folder)) {
       return files.filter(file -> {
-        String name = file.getFileName().toString();
-        return name.startsWith(prefix) && name.endsWith(REPORT_SUFFIX) && Files.isRegularFile(file);
-      }).sorted(Comparator.comparing(DesyncReportService::lastModified).reversed()).toList();
+                    String name = file.getFileName().toString();
+                    return name.startsWith(prefix) && name.endsWith(REPORT_SUFFIX);
+                  })
+                  .flatMap(file -> lastModified(file).map(time -> new FoundReport(file, time)).stream())
+                  .sorted(Comparator.comparingLong(FoundReport::lastModified).reversed())
+                  .map(FoundReport::file)
+                  .toList();
     }
   }
+
+  private record FoundReport(Path file, long lastModified) {}
 
   private void deleteOldReports() throws IOException {
     List<Path> all = reports(REPORT_PREFIX);
@@ -150,21 +161,22 @@ public class DesyncReportService {
       return Mono.empty();
     }
 
-    // Checked as late as possible: the API sends with whichever account is signed in when the request is made
+    // The request goes out only with that player's token (uploadFileAs); this check just says why sooner
     return Mono.defer(() -> {
                  if (!isSignedIn(playerId)) {
-                   log.info("Desync report of game {} not sent: the player who played it is not signed in", gameId);
-                   if (askedByPlayer) {
-                     notificationService.addImmediateWarnNotification("game.desyncReport.otherAccount", title, report);
-                   }
+                   onOtherAccount(gameId, title, report, askedByPlayer);
                    return Mono.<Void>empty();
                  }
-                 return fafApiAccessor.uploadFile("/game/" + gameId + "/desync/report", report,
-                                                  (written, total) -> {}, Map.of())
+                 return fafApiAccessor.uploadFileAs(playerId, "/game/" + gameId + "/desync/report", report,
+                                                    (written, total) -> {}, Map.of())
                                       .then(Mono.<Void>fromRunnable(() -> onSent(gameId, title, report, size,
                                                                                  askedByPlayer)));
                })
                .subscribeOn(uploadScheduler)
+               .onErrorResume(AccountMismatchException.class, exception -> {
+                 onOtherAccount(gameId, title, report, askedByPlayer);
+                 return Mono.empty();
+               })
                .onErrorResume(throwable -> {
                  log.warn("Could not send the desync report `{}` of game {}", report, gameId, throwable);
                  if (askedByPlayer) {
@@ -172,6 +184,13 @@ public class DesyncReportService {
                  }
                  return Mono.empty();
                });
+  }
+
+  private void onOtherAccount(int gameId, String title, Path report, boolean askedByPlayer) {
+    log.info("Desync report of game {} not sent: the player who played it is not signed in", gameId);
+    if (askedByPlayer) {
+      notificationService.addImmediateWarnNotification("game.desyncReport.otherAccount", title, report);
+    }
   }
 
   /** A report that can't be deleted is named whether or not the player asked to send it: it would stay for good. */
@@ -211,11 +230,15 @@ public class DesyncReportService {
     }
   }
 
-  private static long lastModified(Path file) {
+  /** Empty for a file that is not a regular file, or no longer there. */
+  @VisibleForTesting
+  static Optional<Long> lastModified(Path file) {
     try {
-      return Files.getLastModifiedTime(file).toMillis();
+      BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+      return attributes.isRegularFile() ? Optional.of(attributes.lastModifiedTime().toMillis()) : Optional.empty();
     } catch (IOException e) {
-      throw new UncheckedIOException(e);
+      log.debug("Desync report `{}` left out: it can't be read", file, e);
+      return Optional.empty();
     }
   }
 }
