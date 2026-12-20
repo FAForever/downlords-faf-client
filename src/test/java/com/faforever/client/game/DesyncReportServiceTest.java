@@ -172,6 +172,51 @@ public class DesyncReportServiceTest extends ServiceTest {
   }
 
   @Test
+  public void aSentReportTakesTheGamesOlderReportsWithIt() throws IOException {
+    Path older = writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
+    Path newer = writeReport("desync_" + GAME_ID + "_beat900_army0.zip", 10);
+    Files.setLastModifiedTime(older, FileTime.fromMillis(1_000_000));
+    Files.setLastModifiedTime(newer, FileTime.fromMillis(2_000_000));
+    Path otherGame = writeReport("desync_" + (GAME_ID + 1) + "_beat300_army0.zip", 10);
+    forgedAlliancePrefs.setUploadDesyncReports(true);
+    when(fafApiAccessor.uploadFile(anyString(), any(), any(), any())).thenReturn(Mono.empty());
+
+    instance.onGameEnded(GAME_ID, "title");
+
+    verify(fafApiAccessor).uploadFile(anyString(), eq(newer), any(), any());
+    assertFalse(Files.exists(newer));
+    assertFalse(Files.exists(older));
+    assertTrue(Files.exists(otherGame));
+  }
+
+  @Test
+  public void onlyTheNewestReportsAreKept() throws IOException {
+    int count = DesyncReportService.REPORTS_KEPT + 3;
+    for (int i = 0; i < count; i++) {
+      Path report = writeReport("desync_" + (1000 + i) + "_beat300_army0.zip", 10);
+      Files.setLastModifiedTime(report, FileTime.fromMillis(1_000_000L * (i + 1)));
+    }
+
+    instance.onGameEnded(GAME_ID, "title");
+
+    for (int i = 0; i < count; i++) {
+      boolean kept = i >= count - DesyncReportService.REPORTS_KEPT;
+      assertEquals(kept, Files.exists(logFolder.resolve("desync_" + (1000 + i) + "_beat300_army0.zip")), "report " + i);
+    }
+    verifyNoInteractions(fafApiAccessor, notificationService);
+  }
+
+  @Test
+  public void aReportGoneBeforeThePlayerSendsItSaysSo() {
+    Path gone = logFolder.resolve("desync_" + GAME_ID + "_beat300_army0.zip");
+
+    instance.upload(GAME_ID, "title", gone, true).block();
+
+    verifyNoInteractions(fafApiAccessor);
+    verify(notificationService).addImmediateWarnNotification("game.desyncReport.failed", "title", gone);
+  }
+
+  @Test
   public void aGameWithoutTitleIsNamedByItsId() throws IOException {
     writeReport("desync_" + GAME_ID + "_beat300_army0.zip", 10);
 

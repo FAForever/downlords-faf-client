@@ -37,6 +37,11 @@ public class DesyncReportService {
   /** The API refuses larger reports. */
   @VisibleForTesting
   static final long MAX_REPORT_BYTES = 10L * 1024 * 1024;
+  /** As many reports as the log folder keeps game logs; older ones are deleted when a game ends. */
+  @VisibleForTesting
+  static final int REPORTS_KEPT = 10;
+  private static final String REPORT_PREFIX = "desync_";
+  private static final String REPORT_SUFFIX = ".zip";
 
   private final FafApiAccessor fafApiAccessor;
   private final OperatingSystem operatingSystem;
@@ -50,6 +55,7 @@ public class DesyncReportService {
   public void onGameEnded(int gameId, String gameTitle) {
     Optional<Path> report;
     try {
+      deleteOldReports();
       report = findReport(gameId);
     } catch (IOException | UncheckedIOException e) {
       log.warn("Could not look for a desync report of game {}", gameId, e);
@@ -67,17 +73,26 @@ public class DesyncReportService {
 
   @VisibleForTesting
   Optional<Path> findReport(int gameId) throws IOException {
+    return reports(REPORT_PREFIX + gameId + "_").stream().findFirst();
+  }
+
+  /** Reports whose name starts with {@code prefix}, newest first. */
+  private List<Path> reports(String prefix) throws IOException {
     Path folder = operatingSystem.getLoggingDirectory();
     if (!Files.isDirectory(folder)) {
-      return Optional.empty();
+      return List.of();
     }
-    String prefix = "desync_" + gameId + "_";
     try (Stream<Path> files = Files.list(folder)) {
       return files.filter(file -> {
         String name = file.getFileName().toString();
-        return name.startsWith(prefix) && name.endsWith(".zip") && Files.isRegularFile(file);
-      }).max(Comparator.comparing(DesyncReportService::lastModified));
+        return name.startsWith(prefix) && name.endsWith(REPORT_SUFFIX) && Files.isRegularFile(file);
+      }).sorted(Comparator.comparing(DesyncReportService::lastModified).reversed()).toList();
     }
+  }
+
+  private void deleteOldReports() throws IOException {
+    List<Path> all = reports(REPORT_PREFIX);
+    all.stream().skip(REPORTS_KEPT).forEach(DesyncReportService::delete);
   }
 
   private void askToUpload(int gameId, String title, Path report) {
@@ -97,6 +112,9 @@ public class DesyncReportService {
       size = Files.size(report);
     } catch (IOException e) {
       log.warn("Could not read the desync report `{}`", report, e);
+      if (askedByPlayer) {
+        notificationService.addImmediateWarnNotification("game.desyncReport.failed", title, report);
+      }
       return Mono.empty();
     }
     if (size == 0 || size > MAX_REPORT_BYTES) {
@@ -110,7 +128,7 @@ public class DesyncReportService {
     return fafApiAccessor.uploadFile("/game/" + gameId + "/desync/report", report, (written, total) -> {}, Map.of())
                          .then(Mono.fromRunnable(() -> {
                            log.info("Desync report of game {} sent ({} bytes)", gameId, size);
-                           delete(report);
+                           deleteReportsOfGame(gameId, report);
                            if (askedByPlayer) {
                              notificationService.addImmediateInfoNotification("game.desyncReport.sent", title);
                            }
@@ -126,11 +144,21 @@ public class DesyncReportService {
                          });
   }
 
+  /** The API keeps one report per player and game, so older reports of the same game are of no use either. */
+  private void deleteReportsOfGame(int gameId, Path report) {
+    delete(report);
+    try {
+      reports(REPORT_PREFIX + gameId + "_").forEach(DesyncReportService::delete);
+    } catch (IOException | UncheckedIOException e) {
+      log.warn("Could not look for other desync reports of game {}", gameId, e);
+    }
+  }
+
   private static void delete(Path report) {
     try {
       Files.deleteIfExists(report);
     } catch (IOException e) {
-      log.warn("Could not delete the sent desync report `{}`", report, e);
+      log.warn("Could not delete the desync report `{}`", report, e);
     }
   }
 
