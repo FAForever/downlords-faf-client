@@ -121,6 +121,7 @@ public class GameRunner implements InitializingBean {
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
   private final LogAnalyzerService logAnalyzerService;
   private final TaskService taskService;
+  private final DesyncReportService desyncReportService;
 
   private final MaskPatternLayout logMasker = new MaskPatternLayout();
   private final SimpleObjectProperty<Integer> runningGameId = new SimpleObjectProperty<>();
@@ -206,7 +207,10 @@ public class GameRunner implements InitializingBean {
                               }
                             }, fxApplicationThreadExecutor)
                             .thenCompose(Process::onExit)
-                            .thenAccept(this::handleTermination)
+                            .thenAccept(finishedProcess -> {
+                              handleTermination(finishedProcess);
+                              offerDesyncReport(uid);
+                            })
                             .whenComplete((_, _) -> {
                               iceAdapter.stop();
                               replayServer.stop();
@@ -460,6 +464,11 @@ public class GameRunner implements InitializingBean {
         askForGameRate();
       }
     }
+  }
+
+  private void offerDesyncReport(int uid) {
+    GameInfo game = getRunningGame();
+    desyncReportService.onGameEnded(uid, game == null ? null : game.getTitle());
   }
 
   private void askForGameRate() {

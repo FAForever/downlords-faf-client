@@ -149,6 +149,8 @@ public class GameRunnerTest extends ServiceTest {
   private TaskService taskService;
   @Mock
   private GamePathHandler gamePathHandler;
+  @Mock
+  private DesyncReportService desyncReportService;
   @Spy
   private GameMapper gameMapper = Mappers.getMapper(GameMapper.class);
   @Spy
@@ -293,6 +295,7 @@ public class GameRunnerTest extends ServiceTest {
     verify(fafServerAccessor).setPingIntervalSeconds(25);
     verify(fafServerAccessor).setTimeoutLoginReconnectSeconds(30);
     verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(desyncReportService).onGameEnded(eq(uid), any());
     assertFalse(instance.isRunning());
     assertNull(instance.getRunningProcessId());
     assertNull(instance.getRunningGame());
