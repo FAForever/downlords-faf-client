@@ -79,8 +79,11 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   private final ClientProperties clientProperties;
   private final IceService iceService;
   private final LoggingService loggingService;
+  private final BuiltInNetworkProxy builtInNetwork;
 
-  private final IceAdapterApi iceAdapterProxy = newIceAdapterProxy();
+  private final IceAdapterApi adapterProcessProxy = newIceAdapterProxy();
+  // What the lobby server's messages go to: the adapter process, or the built-in network while the game runs its own.
+  private volatile IceAdapterApi iceAdapterProxy = adapterProcessProxy;
   /** AOT caches currently being recorded by a running ICE adapter, so only one run records each cache. */
   private final Set<Path> aotCachesInTraining = ConcurrentHashMap.newKeySet();
   private GameType gameType;
@@ -147,6 +150,17 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
     if (requestedType == IceAdapterType.JUICE && effectiveType != IceAdapterType.JUICE) {
       log.warn("Juice ICE adapter is not supported on this OS, falling back to Java ICE adapter");
     }
+    if (requestedType == IceAdapterType.BUILT_IN && effectiveType != IceAdapterType.BUILT_IN) {
+      log.warn("The game can't run its own network, falling back to Java ICE adapter");
+    }
+
+    if (effectiveType == IceAdapterType.BUILT_IN) {
+      iceAdapterProxy = builtInNetwork;
+      CompletableFuture<Integer> gpgPort = builtInNetwork.start(gameId, forceRelay, iceAdapterCallbacksFactory.getObject());
+      setLobbyInitMode();
+      return gpgPort;
+    }
+    iceAdapterProxy = adapterProcessProxy;
 
     return iceService.getNewestIceAdapter(forgedAlliancePrefs.isUseIceAdapterPreRelease())
                      .toFuture()
@@ -489,6 +503,10 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   @VisibleForTesting
   void updateGameTypeFromGameInfo(GameLaunchResponse gameLaunchMessage) {
     gameType = gameLaunchMessage.getGameType();
+    // The built-in network doesn't wait for a connection like the adapter process, so it may start before this arrives.
+    if (iceAdapterProxy == builtInNetwork) {
+      setLobbyInitMode();
+    }
   }
 
   @Override
@@ -497,8 +515,15 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   }
 
   @Override
+  public List<String> gameArguments() {
+    return iceAdapterProxy == builtInNetwork ? builtInNetwork.gameArguments() : List.of();
+  }
+
+  @Override
   public void stop() {
-    iceAdapterProxy.quit();
+    IceAdapterApi stopping = iceAdapterProxy;
+    iceAdapterProxy = adapterProcessProxy;
+    stopping.quit();
     JsonRpcPeer closingPeer = peer;
     peer = null;
     if (closingPeer != null) {

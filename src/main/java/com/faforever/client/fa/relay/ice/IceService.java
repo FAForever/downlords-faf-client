@@ -2,6 +2,7 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.fa.RebuiltEngineExecutable;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.os.OsWindows;
@@ -34,6 +35,8 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import static com.faforever.client.preferences.PreferencesService.FORGED_ALLIANCE_EXE;
 
 @Lazy
 @Service
@@ -73,34 +76,41 @@ public class IceService {
     return operatingSystem instanceof OsWindows || operatingSystem instanceof OsPosix;
   }
 
-  public IceAdapterType getEffectiveIceAdapterType() {
-    return forgedAlliancePrefs.getIceAdapterType() == IceAdapterType.JUICE && isJuiceSupported()
-        ? IceAdapterType.JUICE
-        : IceAdapterType.JAVA;
+  public boolean isBuiltInNetworkSupported() {
+    return RebuiltEngineExecutable.takesBuiltInNetwork(dataPrefs.getBinDirectory().resolve(FORGED_ALLIANCE_EXE));
   }
 
-  private IceAdapterArtifactConfig getArtifactConfig() {
+  public IceAdapterType getEffectiveIceAdapterType() {
+    return switch (forgedAlliancePrefs.getIceAdapterType()) {
+      case JUICE -> isJuiceSupported() ? IceAdapterType.JUICE : IceAdapterType.JAVA;
+      case BUILT_IN -> isBuiltInNetworkSupported() ? IceAdapterType.BUILT_IN : IceAdapterType.JAVA;
+      case JAVA -> IceAdapterType.JAVA;
+    };
+  }
+
+  private Optional<IceAdapterArtifactConfig> getArtifactConfig() {
     return switch (getEffectiveIceAdapterType()) {
-      case JAVA -> new IceAdapterArtifactConfig(
+      case JAVA -> Optional.of(new IceAdapterArtifactConfig(
           clientProperties.getIceAdapter().getQueryLatestVersionUrl(),
           clientProperties.getIceAdapter().getQueryReleasesUrl(),
           clientProperties.getIceAdapter().getDownloadUrlFormats(),
           ICE_ADAPTER_JAR_FILENAME_FORMAT,
           ICE_ADAPTER_JAR_FILENAME_PATTERN,
           false
-      );
+      ));
       case JUICE -> {
         boolean posix = operatingSystem instanceof OsPosix;
         ClientProperties.JuiceIceAdapter juiceProperties = clientProperties.getJuiceIceAdapter();
-        yield new IceAdapterArtifactConfig(
+        yield Optional.of(new IceAdapterArtifactConfig(
             juiceProperties.getQueryLatestVersionUrl(),
             juiceProperties.getQueryReleasesUrl(),
             posix ? juiceProperties.getLinuxDownloadUrlFormats() : juiceProperties.getWindowsDownloadUrlFormats(),
             posix ? JUICE_LINUX_FILENAME_FORMAT : JUICE_WINDOWS_FILENAME_FORMAT,
             posix ? JUICE_LINUX_FILENAME_PATTERN : JUICE_WINDOWS_FILENAME_PATTERN,
             posix
-        );
+        ));
       }
+      case BUILT_IN -> Optional.empty();
     };
   }
 
@@ -113,7 +123,11 @@ public class IceService {
    */
   @Cacheable(value = CacheNames.ICE_ADAPTER, key = "#root.target.effectiveIceAdapterType.name() + ':' + #usePreRelease", sync = true)
   public Mono<Path> getNewestIceAdapter(boolean usePreRelease) {
-    IceAdapterArtifactConfig config = getArtifactConfig();
+    Optional<IceAdapterArtifactConfig> artifactConfig = getArtifactConfig();
+    if (artifactConfig.isEmpty()) {
+      return Mono.error(new IllegalStateException("The built-in network uses no ICE adapter"));
+    }
+    IceAdapterArtifactConfig config = artifactConfig.get();
 
     Mono<String> latestVersion = usePreRelease
         ? queryLatestVersionIncludingPreReleases(config.releasesUrl())
@@ -165,7 +179,7 @@ public class IceService {
 
   @VisibleForTesting
   Optional<Path> findNewestLocalIceAdapterJar() {
-    return findNewestLocalIceAdapter(getArtifactConfig());
+    return getArtifactConfig().flatMap(this::findNewestLocalIceAdapter);
   }
 
   private Optional<Path> findNewestLocalIceAdapter(IceAdapterArtifactConfig config) {
@@ -263,7 +277,8 @@ public class IceService {
 
   @VisibleForTesting
   Mono<Void> downloadIceAdapterIfNecessary(String version, Path iceAdapterJar) {
-    return downloadIceAdapterIfNecessary(getArtifactConfig(), version, iceAdapterJar);
+    return getArtifactConfig().map(config -> downloadIceAdapterIfNecessary(config, version, iceAdapterJar))
+                              .orElseGet(Mono::empty);
   }
 
   private Mono<Void> downloadIceAdapterIfNecessary(IceAdapterArtifactConfig config, String version, Path artifactPath) {

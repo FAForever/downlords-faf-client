@@ -36,6 +36,7 @@ public class LaunchCommandBuilder {
   private Integer uid;
   private Path executable;
   private List<String> additionalArgs;
+  private List<String> networkArgs = List.of();
   private Integer localGpgPort;
   private Path logFile;
   private Path replayFile;
@@ -144,6 +145,12 @@ public class LaunchCommandBuilder {
     return this;
   }
 
+  /** Arguments of the game's network, each one argument as it is (not split at spaces). */
+  public LaunchCommandBuilder networkArgs(List<String> networkArgs) {
+    this.networkArgs = networkArgs == null ? List.of() : List.copyOf(networkArgs);
+    return this;
+  }
+
   public LaunchCommandBuilder replayId(Integer replayId) {
     this.replayId = replayId;
     return this;
@@ -225,6 +232,7 @@ public class LaunchCommandBuilder {
     if (localGpgPort != null) {
       command.add("/gpgnet");
       command.add(localIp + ":" + localGpgPort);
+      command.addAll(networkArgs);
     }
 
     if (mean != null) {

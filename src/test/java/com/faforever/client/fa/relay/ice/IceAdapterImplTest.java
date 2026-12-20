@@ -14,6 +14,7 @@ import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
+import com.faforever.client.preferences.IceAdapterType;
 import com.faforever.client.preferences.Preferences;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.test.ServiceTest;
@@ -40,6 +41,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,6 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -83,6 +87,8 @@ public class IceAdapterImplTest extends ServiceTest {
 
   @Mock
   private IceAdapterApi iceAdapterApi;
+  @Mock
+  private BuiltInNetworkProxy builtInNetwork;
   @Spy
   private ForgedAlliancePrefs forgedAlliancePrefs;
   @Spy
@@ -92,6 +98,70 @@ public class IceAdapterImplTest extends ServiceTest {
   public void setUp() throws Exception {
     MapperSetup.injectMappers(iceServerMapper);
     ReflectionTestUtils.setField(instance, "iceAdapterProxy", iceAdapterApi, null);
+  }
+
+  private IceAdapterCallbacks startBuiltIn() throws Exception {
+    forgedAlliancePrefs.setIceAdapterType(IceAdapterType.BUILT_IN);
+    when(iceService.getEffectiveIceAdapterType()).thenReturn(IceAdapterType.BUILT_IN);
+    IceAdapterCallbacks callbacks = mock(IceAdapterCallbacks.class);
+    when(iceAdapterCallbacksFactory.getObject()).thenReturn(callbacks);
+    when(builtInNetwork.start(1, true, callbacks)).thenReturn(CompletableFuture.completedFuture(4000));
+
+    assertEquals(4000, instance.start(1, true).get());
+    return callbacks;
+  }
+
+  @Test
+  public void testBuiltInStartsNoAdapterProcess() throws Exception {
+    startBuiltIn();
+
+    verify(iceService, never()).getNewestIceAdapter(anyBoolean());
+    verify(builtInNetwork).setLobbyInitMode("normal");
+  }
+
+  @Test
+  public void testWithBuiltInTheLobbyServersMessagesGoToTheGame() throws Exception {
+    startBuiltIn();
+
+    instance.setIceServers(List.of());
+
+    verify(builtInNetwork).setIceServers(List.of());
+    verify(iceAdapterApi, never()).setIceServers(any());
+  }
+
+  @Test
+  public void testBuiltInGivesTheGamesArgumentsUntilStop() throws Exception {
+    when(builtInNetwork.gameArguments()).thenReturn(List.of("/nativenet", "/nativenetrelay"));
+    startBuiltIn();
+    assertEquals(List.of("/nativenet", "/nativenetrelay"), instance.gameArguments());
+
+    instance.stop();
+
+    verify(builtInNetwork).quit();
+    assertEquals(List.of(), instance.gameArguments());
+  }
+
+  @Test
+  public void testAMatchmakerGameKnownBeforeStartGetsAnAutoLobby() throws Exception {
+    instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
+
+    startBuiltIn();
+
+    verify(builtInNetwork).setLobbyInitMode("auto");
+  }
+
+  @Test
+  public void testAMatchmakerGameKnownAfterStartGetsAnAutoLobby() throws Exception {
+    startBuiltIn();
+
+    instance.updateGameTypeFromGameInfo(GameLaunchMessageBuilder.create().defaultValues().gameType(GameType.MATCHMAKER).get());
+
+    verify(builtInNetwork).setLobbyInitMode("auto");
+  }
+
+  @Test
+  public void testTheAdapterProcessGivesTheGameNoArguments() {
+    assertEquals(List.of(), instance.gameArguments());
   }
 
   @Test
