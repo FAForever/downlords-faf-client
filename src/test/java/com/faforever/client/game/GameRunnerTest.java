@@ -149,6 +149,8 @@ public class GameRunnerTest extends ServiceTest {
   private TaskService taskService;
   @Mock
   private GamePathHandler gamePathHandler;
+  @Mock
+  private DesyncReportService desyncReportService;
   @Spy
   private GameMapper gameMapper = Mappers.getMapper(GameMapper.class);
   @Spy
@@ -293,9 +295,43 @@ public class GameRunnerTest extends ServiceTest {
     verify(fafServerAccessor).setPingIntervalSeconds(25);
     verify(fafServerAccessor).setTimeoutLoginReconnectSeconds(30);
     verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(desyncReportService).onGameEnded(uid);
     assertFalse(instance.isRunning());
     assertNull(instance.getRunningProcessId());
     assertNull(instance.getRunningGame());
+  }
+
+  @Test
+  public void aGameEndedUnderAnotherAccountOffersNoDesyncReport() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    int playedBy = playerService.getCurrentPlayer().getId();
+    instance.startOnlineGame(gameLaunchResponse);
+    when(playerService.getCurrentPlayer()).thenReturn(
+        PlayerInfoBuilder.create().defaultValues().id(playedBy + 1).get());
+    exitFuture.complete(process);
+
+    // The game's end was handled, the report alone was left out
+    verify(replayServer).stop();
+    verify(desyncReportService, never()).onGameEnded(anyInt());
+  }
+
+  @Test
+  public void aGameEndedSignedOutOffersNoDesyncReport() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    instance.startOnlineGame(gameLaunchResponse);
+    when(playerService.getCurrentPlayer()).thenReturn(null);
+    exitFuture.complete(process);
+
+    verify(replayServer).stop();
+    verify(desyncReportService, never()).onGameEnded(anyInt());
   }
 
   @Test

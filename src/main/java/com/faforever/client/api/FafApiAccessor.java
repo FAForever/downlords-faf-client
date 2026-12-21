@@ -362,7 +362,9 @@ public class FafApiAccessor implements InitializingBean {
             response.bodyToMono(JSONAPIDocument.class)
                     .flatMap(jsonapiDocument -> response.createException())
                     .onErrorMap(ResourceParseException.class,
-                                exception -> new ApiException(exception.getErrors().getErrors()));
+                                exception -> new ApiException(exception.getErrors().getErrors()))
+                    // A response without a body would otherwise be read as a success
+                    .switchIfEmpty(Mono.defer(response::createException));
         case HttpStatus.SERVICE_UNAVAILABLE ->
             response.createException().map(error -> new UnreachableApiException("API is unreachable", error));
         case HttpStatus.TOO_MANY_REQUESTS -> response.createException().map(RateLimitApiException::new);

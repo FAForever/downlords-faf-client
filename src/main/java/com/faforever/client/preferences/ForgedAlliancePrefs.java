@@ -45,6 +45,10 @@ public class ForgedAlliancePrefs {
    * Force CPU Affinity when launching the FA game process
    */
   private final BooleanProperty forceAffinity = new SimpleBooleanProperty(true);
+  /**
+   * Upload the desync report a game leaves after a desync to the FAF API without asking first
+   */
+  private final BooleanProperty uploadDesyncReports = new SimpleBooleanProperty(false);
 
   public Path getPreferencesFile() {
     return preferencesFile.get();
@@ -224,5 +228,17 @@ public class ForgedAlliancePrefs {
 
   public void setForceAffinity(boolean forceAffinity) {
     this.forceAffinity.set(forceAffinity);
+  }
+
+  public boolean isUploadDesyncReports() {
+    return uploadDesyncReports.get();
+  }
+
+  public BooleanProperty uploadDesyncReportsProperty() {
+    return uploadDesyncReports;
+  }
+
+  public void setUploadDesyncReports(boolean uploadDesyncReports) {
+    this.uploadDesyncReports.set(uploadDesyncReports);
   }
 }

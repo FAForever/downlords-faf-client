@@ -121,6 +121,7 @@ public class GameRunner implements InitializingBean {
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
   private final LogAnalyzerService logAnalyzerService;
   private final TaskService taskService;
+  private final DesyncReportService desyncReportService;
 
   private final MaskPatternLayout logMasker = new MaskPatternLayout();
   private final SimpleObjectProperty<Integer> runningGameId = new SimpleObjectProperty<>();
@@ -181,6 +182,8 @@ public class GameRunner implements InitializingBean {
   @VisibleForTesting
   CompletableFuture<Void> startOnlineGame(GameLaunchResponse gameLaunchResponse) {
     int uid = gameLaunchResponse.getUid();
+    PlayerInfo player = playerService.getCurrentPlayer();
+    Integer playerId = player == null ? null : player.getId();
     String leaderboard = gameLaunchResponse.getLeaderboard();
     boolean hasLeague = leaderboard == null || "global".equals(leaderboard);
 
@@ -206,7 +209,10 @@ public class GameRunner implements InitializingBean {
                               }
                             }, fxApplicationThreadExecutor)
                             .thenCompose(Process::onExit)
-                            .thenAccept(this::handleTermination)
+                            .thenAccept(finishedProcess -> {
+                              handleTermination(finishedProcess);
+                              offerDesyncReport(uid, playerId);
+                            })
                             .whenComplete((_, _) -> {
                               iceAdapter.stop();
                               replayServer.stop();
@@ -460,6 +466,16 @@ public class GameRunner implements InitializingBean {
         askForGameRate();
       }
     }
+  }
+
+  /** The report belongs to the account that played the game, so it is left alone if another one is signed in now. */
+  private void offerDesyncReport(int uid, Integer playerId) {
+    PlayerInfo player = playerService.getCurrentPlayer();
+    if (playerId == null || player == null || !playerId.equals(player.getId())) {
+      log.info("Desync report of game {} not offered: the account that played it is not signed in", uid);
+      return;
+    }
+    desyncReportService.onGameEnded(uid);
   }
 
   private void askForGameRate() {
