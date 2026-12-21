@@ -3,6 +3,7 @@ package com.faforever.client.chat;
 import com.faforever.client.chat.emoticons.Emoticon;
 import com.faforever.client.chat.emoticons.EmoticonService;
 import com.faforever.client.chat.emoticons.EmoticonsWindowController;
+import com.faforever.client.chat.emoticons.Reaction;
 import com.faforever.client.fx.WebViewConfigurer;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.notification.NotificationService;
@@ -13,20 +14,31 @@ import com.faforever.client.test.PlatformTest;
 import com.faforever.client.theme.ThemeService;
 import com.faforever.client.ui.StageHolder;
 import com.faforever.client.util.TimeService;
+import javafx.beans.property.ReadOnlyIntegerWrapper;
+import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.collections.MapChangeListener;
+import javafx.scene.Scene;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.Stage;
+import org.fxmisc.flowless.VirtualizedScrollPane;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
+import org.springframework.beans.factory.ObjectFactory;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.regex.Pattern.CASE_INSENSITIVE;
@@ -68,6 +80,9 @@ public class ChatMessagesViewControllerTest extends PlatformTest {
 
   @Mock
   private EmoticonsWindowController emoticonsWindowController;
+
+  @Mock
+  private ObjectFactory<ChatMessageCell> chatMessageCellFactory;
 
   @InjectMocks
   private ChatMessageViewController instance;
@@ -179,5 +194,92 @@ public class ChatMessagesViewControllerTest extends PlatformTest {
     String expected = " " + ":)" + " ";
     assertEquals(" :) ", instance.messageTextField.getText());
     assertEquals(expected.length(), instance.messageTextField.getCaretPosition());
+  }
+
+  @Test
+  public void testStaysAtEndWhenLastMessageGetsReaction() {
+    Map<ChatMessage, VBox> nodes = new HashMap<>();
+    ChatMessage lastMessage = showMessages(nodes);
+    assertEquals(0, hiddenHeight(nodes.get(lastMessage)), 1);
+
+    addReaction(lastMessage);
+
+    assertEquals(45, nodes.get(lastMessage).getHeight(), 1);
+    assertEquals(0, hiddenHeight(nodes.get(lastMessage)), 1);
+  }
+
+  @Test
+  public void testDoesNotScrollOnReactionWhenLastMessageIsPartiallyVisible() {
+    Map<ChatMessage, VBox> nodes = new HashMap<>();
+    ChatMessage lastMessage = showMessages(nodes);
+    VirtualizedScrollPane<?> scrollPane = (VirtualizedScrollPane<?>) instance.messagesContainer.getChildren().getFirst();
+    runOnFxThreadAndWait(() -> scrollPane.scrollYBy(-10));
+    layout();
+    assertEquals(10, hiddenHeight(nodes.get(lastMessage)), 1);
+
+    addReaction(lastMessage);
+
+    assertEquals(45, nodes.get(lastMessage).getHeight(), 1);
+    assertEquals(35, hiddenHeight(nodes.get(lastMessage)), 1);
+  }
+
+  private ChatMessage showMessages(Map<ChatMessage, VBox> nodes) {
+    when(chatMessageCellFactory.getObject()).thenAnswer(_ -> createCell(nodes));
+    Instant now = Instant.now();
+    List<ChatMessage> messages = IntStream.range(0, 50)
+                                          .mapToObj(i -> new ChatMessage(String.valueOf(i), now.plusSeconds(i), user,
+                                                                         "hello", ChatMessage.Type.MESSAGE, null))
+                                          .toList();
+
+    // Registered first so that the message has already grown when the controller is notified
+    ChatMessage lastMessage = messages.getLast();
+    lastMessage.getReactions()
+               .addListener((MapChangeListener<Emoticon, Map<String, String>>) _ -> nodes.get(lastMessage)
+                                                                                        .getChildren()
+                                                                                        .add(new Rectangle(10, 25)));
+
+    runOnFxThreadAndWait(() -> {
+      new Scene(instance.getRoot(), 400, 300);
+      messages.forEach(chatChannel::addMessage);
+    });
+    layout();
+    return lastMessage;
+  }
+
+  private void addReaction(ChatMessage message) {
+    runOnFxThreadAndWait(() -> chatChannel.addReaction(
+        new Reaction("reaction", message.getId(), new Emoticon(List.of(":)"), ""), "junit")));
+    layout();
+  }
+
+  private ChatMessageCell createCell(Map<ChatMessage, VBox> nodes) {
+    VBox node = new VBox(new Rectangle(10, 20));
+    ChatMessageCell cell = mock(ChatMessageCell.class);
+    lenient().when(cell.getNode()).thenReturn(node);
+    lenient().when(cell.showDetailsProperty()).thenReturn(new SimpleBooleanProperty());
+    lenient().when(cell.indexProperty()).thenReturn(new ReadOnlyIntegerWrapper().getReadOnlyProperty());
+    lenient().when(cell.itemProperty()).thenReturn(new ReadOnlyObjectWrapper<ChatMessage>().getReadOnlyProperty());
+    lenient().doAnswer(invocation -> {
+      ChatMessage message = invocation.getArgument(0);
+      nodes.put(message, node);
+      lenient().when(cell.getItem()).thenReturn(message);
+      return null;
+    }).when(cell).updateItem(any());
+    return cell;
+  }
+
+  private void layout() {
+    for (int i = 0; i < 5; i++) {
+      runOnFxThreadAndWait(() -> {
+        instance.getRoot().resize(400, 300);
+        instance.getRoot().applyCss();
+        instance.getRoot().layout();
+      });
+    }
+  }
+
+  private double hiddenHeight(VBox node) {
+    double end = instance.messagesContainer.localToScene(instance.messagesContainer.getLayoutBounds()).getMaxY();
+    return Math.max(0, node.localToScene(node.getLayoutBounds()).getMaxY() - end);
   }
 }
