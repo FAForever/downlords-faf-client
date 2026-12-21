@@ -4,7 +4,6 @@ import com.sun.javafx.iio.ImageFrame;
 import com.sun.javafx.iio.ImageStorage;
 import com.sun.javafx.iio.common.ImageLoaderImpl;
 import de.codecentric.centerdevice.javafxsvg.BufferedImageTranscoder;
-import de.codecentric.centerdevice.javafxsvg.FixedPixelDensityImageFrame;
 import de.codecentric.centerdevice.javafxsvg.ScreenHelper;
 import de.codecentric.centerdevice.javafxsvg.dimension.Dimension;
 import de.codecentric.centerdevice.javafxsvg.dimension.DimensionProvider;
@@ -88,8 +87,8 @@ public class SvgImageLoader extends ImageLoaderImpl {
     BufferedImage bufferedImage = getTranscodedImage(document, width * pixelScale, height * pixelScale);
     ByteBuffer imageData = getImageData(bufferedImage);
 
-    return new FixedPixelDensityImageFrame(ImageStorage.ImageType.RGBA, imageData, bufferedImage.getWidth(),
-                                           bufferedImage.getHeight(), getStride(bufferedImage), null, pixelScale, null);
+    return new ImageFrame(ImageStorage.ImageType.RGBA, imageData, bufferedImage.getWidth(),
+                          bufferedImage.getHeight(), getStride(bufferedImage), pixelScale, null);
   }
 
   private BufferedImage getTranscodedImage(Document document, float width, float height) throws TranscoderException {
