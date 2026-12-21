@@ -1,15 +1,12 @@
 package com.faforever.client.game;
 
-import com.faforever.client.api.AccountMismatchException;
 import com.faforever.client.api.FafApiAccessor;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.notification.Action;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.PersistentNotification;
 import com.faforever.client.notification.Severity;
-import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.os.OperatingSystem;
-import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.google.common.annotations.VisibleForTesting;
 import lombok.RequiredArgsConstructor;
@@ -54,7 +51,6 @@ public class DesyncReportService {
   private final ForgedAlliancePrefs forgedAlliancePrefs;
   private final NotificationService notificationService;
   private final I18n i18n;
-  private final PlayerService playerService;
 
   /**
    * Where uploads are built and sent: building one waits until the API is authorized, which must not hold up the game's
@@ -64,10 +60,10 @@ public class DesyncReportService {
   Scheduler uploadScheduler = Schedulers.boundedElastic();
 
   /**
-   * Called once the game process has exited, so the report is complete. Does nothing if the game left no report. The
-   * report is the player's who started the game, {@code playerId}, and is sent only while they are signed in.
+   * Called once the game process has exited, so the report is complete, and only while the account that played the game
+   * is signed in. Does nothing if the game left no report.
    */
-  public void onGameEnded(int gameId, String gameTitle, Integer playerId) {
+  public void onGameEnded(int gameId) {
     Optional<Path> report;
     try {
       deleteOldReports();
@@ -77,15 +73,10 @@ public class DesyncReportService {
       return;
     }
     report.ifPresent(path -> {
-      if (playerId == null) {
-        log.info("Desync report of game {} kept: nobody was signed in when the game started", gameId);
-        return;
-      }
-      String title = gameTitle == null ? String.valueOf(gameId) : gameTitle;
-      if (forgedAlliancePrefs.isUploadDesyncReports() && isSignedIn(playerId)) {
-        upload(gameId, title, path, playerId, false).subscribe();
+      if (forgedAlliancePrefs.isUploadDesyncReports()) {
+        upload(gameId, path, false).subscribe();
       } else {
-        askToUpload(gameId, title, path, playerId);
+        askToUpload(gameId, path);
       }
     });
   }
@@ -124,82 +115,54 @@ public class DesyncReportService {
   }
 
   /** Notifications are told apart by their text, so it names the game's id. */
-  private void askToUpload(int gameId, String title, Path report, int playerId) {
+  private void askToUpload(int gameId, Path report) {
     notificationService.addNotification(
-        new PersistentNotification(i18n.get("game.desyncReport.ask", title, gameId), Severity.INFO,
+        new PersistentNotification(i18n.get("game.desyncReport.ask", gameId), Severity.INFO,
                                    List.of(new Action(i18n.get("game.desyncReport.send"),
-                                                      () -> upload(gameId, title, report, playerId, true)
-                                                          .subscribe()))));
+                                                      () -> upload(gameId, report, true).subscribe()))));
   }
 
-  private boolean isSignedIn(int playerId) {
-    PlayerInfo player = playerService.getCurrentPlayer();
-    return player != null && player.getId() != null && player.getId() == playerId;
-  }
-
-  /**
-   * Uploads the report if {@code playerId} is signed in, and deletes it once the API has stored it. A report that isn't
-   * sent stays where it is.
-   */
+  /** Uploads the report and deletes it once the API has stored it. A report that isn't sent stays where it is. */
   @VisibleForTesting
-  Mono<Void> upload(int gameId, String title, Path report, int playerId, boolean askedByPlayer) {
+  Mono<Void> upload(int gameId, Path report, boolean askedByPlayer) {
     long size;
     try {
       size = Files.size(report);
     } catch (IOException e) {
       log.warn("Could not read the desync report `{}`", report, e);
       if (askedByPlayer) {
-        notificationService.addImmediateWarnNotification("game.desyncReport.failed", title, report);
+        notificationService.addImmediateWarnNotification("game.desyncReport.failed", gameId, report);
       }
       return Mono.empty();
     }
     if (size == 0 || size > MAX_REPORT_BYTES) {
       log.warn("Desync report `{}` has {} bytes, which the API doesn't take", report, size);
       if (askedByPlayer) {
-        notificationService.addImmediateWarnNotification("game.desyncReport.failed", title, report);
+        notificationService.addImmediateWarnNotification("game.desyncReport.failed", gameId, report);
       }
       return Mono.empty();
     }
 
-    // The request goes out only with that player's token (uploadFileAs); this check just says why sooner
-    return Mono.defer(() -> {
-                 if (!isSignedIn(playerId)) {
-                   onOtherAccount(gameId, title, report, askedByPlayer);
-                   return Mono.<Void>empty();
-                 }
-                 return fafApiAccessor.uploadFileAs(playerId, "/game/" + gameId + "/desync/report", report,
-                                                    (written, total) -> {}, Map.of())
-                                      .then(Mono.<Void>fromRunnable(() -> onSent(gameId, title, report, size,
-                                                                                 askedByPlayer)));
-               })
+    return Mono.defer(() -> fafApiAccessor.uploadFile("/game/" + gameId + "/desync/report", report,
+                                                      (written, total) -> {}, Map.of()))
+               .then(Mono.<Void>fromRunnable(() -> onSent(gameId, report, size, askedByPlayer)))
                .subscribeOn(uploadScheduler)
-               .onErrorResume(AccountMismatchException.class, exception -> {
-                 onOtherAccount(gameId, title, report, askedByPlayer);
-                 return Mono.empty();
-               })
                .onErrorResume(throwable -> {
                  log.warn("Could not send the desync report `{}` of game {}", report, gameId, throwable);
                  if (askedByPlayer) {
-                   notificationService.addImmediateWarnNotification("game.desyncReport.failed", title, report);
+                   notificationService.addImmediateWarnNotification("game.desyncReport.failed", gameId, report);
                  }
                  return Mono.empty();
                });
   }
 
-  private void onOtherAccount(int gameId, String title, Path report, boolean askedByPlayer) {
-    log.info("Desync report of game {} not sent: the player who played it is not signed in", gameId);
-    if (askedByPlayer) {
-      notificationService.addImmediateWarnNotification("game.desyncReport.otherAccount", title, report);
-    }
-  }
-
   /** A report that can't be deleted is named whether or not the player asked to send it: it would stay for good. */
-  private void onSent(int gameId, String title, Path report, long size, boolean askedByPlayer) {
+  private void onSent(int gameId, Path report, long size, boolean askedByPlayer) {
     log.info("Desync report of game {} sent ({} bytes)", gameId, size);
     if (!deleteReportsOfGame(gameId, report)) {
-      notificationService.addImmediateWarnNotification("game.desyncReport.sentNotDeleted", title, report.getParent());
+      notificationService.addImmediateWarnNotification("game.desyncReport.sentNotDeleted", gameId, report.getParent());
     } else if (askedByPlayer) {
-      notificationService.addImmediateInfoNotification("game.desyncReport.sent", title);
+      notificationService.addImmediateInfoNotification("game.desyncReport.sent", gameId);
     }
   }
 

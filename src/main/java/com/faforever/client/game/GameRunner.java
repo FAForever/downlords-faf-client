@@ -468,9 +468,14 @@ public class GameRunner implements InitializingBean {
     }
   }
 
+  /** The report belongs to the account that played the game, so it is left alone if another one is signed in now. */
   private void offerDesyncReport(int uid, Integer playerId) {
-    GameInfo game = getRunningGame();
-    desyncReportService.onGameEnded(uid, game == null ? null : game.getTitle(), playerId);
+    PlayerInfo player = playerService.getCurrentPlayer();
+    if (playerId == null || player == null || !playerId.equals(player.getId())) {
+      log.info("Desync report of game {} not offered: the account that played it is not signed in", uid);
+      return;
+    }
+    desyncReportService.onGameEnded(uid);
   }
 
   private void askForGameRate() {

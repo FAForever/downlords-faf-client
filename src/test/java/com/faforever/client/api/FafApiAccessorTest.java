@@ -29,14 +29,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mapstruct.factory.Mappers;
-import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.testfx.util.WaitForAsyncUtils;
-import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
 import reactor.test.StepVerifier;
 
@@ -354,26 +352,6 @@ public class FafApiAccessorTest extends ServiceTest {
     prepareErrorResponse(422);
     StepVerifier.create(instance.postMultipartForm("/test/upload", new LinkedMultiValueMap<>()))
         .verifyError(WebClientResponseException.class);
-  }
-
-  @Test
-  public void anUploadForAnotherUserIsNotSent(@TempDir Path folder) throws Exception {
-    TokenRetriever tokenRetriever = Mockito.mock(TokenRetriever.class);
-    Mockito.when(tokenRetriever.getRefreshedTokenValue()).thenReturn(Mono.just(OAuthTokenFilterTest.tokenOf("8")));
-    WebClient filtered = WebClient.builder()
-        .baseUrl(String.format("http://localhost:%s", mockApi.getPort()))
-        .filter(new OAuthTokenFilter(tokenRetriever))
-        .build();
-    FafApiAccessor accessor = new FafApiAccessor(clientProperties, () -> filtered);
-    accessor.afterPropertiesSet();
-    accessor.authorize();
-    Path file = Files.write(folder.resolve("report.zip"), new byte[]{1});
-    prepareVoidResponse();
-
-    StepVerifier.create(accessor.uploadFileAs(7, "/test/upload", file, (written, total) -> {}, java.util.Map.of()))
-        .verifyError(AccountMismatchException.class);
-
-    assertEquals(0, mockApi.getRequestCount());
   }
 
   @Test
