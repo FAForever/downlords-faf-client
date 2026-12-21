@@ -143,17 +143,19 @@ public class DesyncReportService {
       return Mono.empty();
     }
 
+    // uploadFile waits for API authorization before it returns, so it is called on uploadScheduler, not here
     return Mono.defer(() -> fafApiAccessor.uploadFile("/game/" + gameId + "/desync/report", report,
                                                       (written, total) -> {}, Map.of()))
-               .then(Mono.<Void>fromRunnable(() -> onSent(gameId, report, size, askedByPlayer)))
                .subscribeOn(uploadScheduler)
-               .onErrorResume(throwable -> {
+               .doOnSuccess(ignored -> onSent(gameId, report, size, askedByPlayer))
+               .doOnError(throwable -> {
                  log.warn("Could not send the desync report `{}` of game {}", report, gameId, throwable);
                  if (askedByPlayer) {
                    notificationService.addImmediateWarnNotification("game.desyncReport.failed", gameId, report);
                  }
-                 return Mono.empty();
-               });
+               })
+               // Callers only subscribe(): an error left in the chain would reach a subscriber without an error handler
+               .onErrorComplete();
   }
 
   /** A report that can't be deleted is named whether or not the player asked to send it: it would stay for good. */
