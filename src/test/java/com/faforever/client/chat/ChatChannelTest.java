@@ -100,4 +100,16 @@ public class ChatChannelTest extends DomainTest {
     assertThat(message.getReactions(), not(hasKey(emoticon)));
   }
 
+  @Test
+  public void testReactionReachesDisplayedMessageWhenMessageReceivedTwice() {
+    ChatChannel channel = new ChatChannel("#reactions");
+    ChatChannelUser sender = new ChatChannelUser("junit", channel);
+    channel.addMessage(new ChatMessage("1", Instant.now(), sender, "hello", ChatMessage.Type.MESSAGE, null));
+    channel.addMessage(new ChatMessage("1", Instant.now(), sender, "hello", ChatMessage.Type.MESSAGE, null));
+
+    channel.addReaction(new Reaction("2", "1", new Emoticon(List.of(":)"), ""), "junit"));
+
+    assertEquals(1, channel.getMessages().size());
+    assertEquals(1, channel.getMessages().iterator().next().getReactions().size());
+  }
 }
