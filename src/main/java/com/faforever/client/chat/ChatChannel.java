@@ -168,7 +168,8 @@ public class ChatChannel {
   }
 
   public void addMessage(ChatMessage message) {
-    messagesById.put(message.getId(), message);
+    // The history can be received more than once, replacing the message would detach the displayed one from its reactions
+    messagesById.putIfAbsent(message.getId(), message);
     pruneMessages();
   }
 

@@ -1,5 +1,6 @@
 package com.faforever.client.chat;
 
+import com.faforever.client.chat.emoticons.Emoticon;
 import com.faforever.client.chat.emoticons.EmoticonsWindowController;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
 import com.faforever.client.fx.JavaFxUtil;
@@ -17,7 +18,9 @@ import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.collections.FXCollections;
 import javafx.collections.ListChangeListener;
+import javafx.collections.MapChangeListener;
 import javafx.collections.ObservableList;
+import javafx.collections.ObservableMap;
 import javafx.collections.SetChangeListener;
 import javafx.collections.transformation.FilteredList;
 import javafx.collections.transformation.SortedList;
@@ -82,6 +85,7 @@ public class ChatMessageViewController extends NodeController<VBox> {
 
   private VirtualFlow<ChatMessage, Cell<ChatMessage, Node>> messageListView;
 
+  private final List<ChatMessageCell> messageCells = new ArrayList<>();
   private final List<String> userMessageHistory = new ArrayList<>();
   private final ObjectProperty<ChatChannel> chatChannel = new SimpleObjectProperty<>();
   private final ObservableValue<ObservableList<ChatChannelUser>> users = chatChannel.map(ChatChannel::getUsers);
@@ -94,6 +98,7 @@ public class ChatMessageViewController extends NodeController<VBox> {
       new SortedList<>(rawMessages, Comparator.comparing(ChatMessage::getTime)));
 
   private final SetChangeListener<ChatMessage> chatMessageListener = this::onMessageChange;
+  private final MapChangeListener<Emoticon, ObservableMap<String, String>> lastMessageReactionListener = this::onLastMessageReactionChange;
 
   private Popup emoticonsPopup;
 
@@ -154,6 +159,7 @@ public class ChatMessageViewController extends NodeController<VBox> {
 
     messageListView = VirtualFlow.createVertical(filteredMessages, item -> {
       ChatMessageCell cell = chatMessageCellFactory.getObject();
+      messageCells.add(cell);
       cell.showDetailsProperty()
           .bind(Bindings.valueAt(filteredMessages, cell.indexProperty().subtract(1))
                         .flatMap(previousMessage -> cell.itemProperty()
@@ -182,6 +188,36 @@ public class ChatMessageViewController extends NodeController<VBox> {
         scrollToEnd();
       }
     });
+
+    Bindings.valueAt(filteredMessages, Bindings.size(filteredMessages).subtract(1))
+            .when(attached)
+            .subscribe((oldValue, newValue) -> {
+              if (oldValue != null) {
+                oldValue.getReactions().removeListener(lastMessageReactionListener);
+              }
+
+              if (newValue != null) {
+                newValue.getReactions().addListener(lastMessageReactionListener);
+              }
+            });
+  }
+
+  private void onLastMessageReactionChange(
+      MapChangeListener.Change<? extends Emoticon, ? extends ObservableMap<String, String>> change) {
+    // A new reaction increases the height of the message, which would push it out of view
+    if (change.wasAdded() && isScrolledToEnd()) {
+      scrollToEnd();
+    }
+  }
+
+  private boolean isScrolledToEnd() {
+    // VirtualFlow methods lay out the messages first, which would already include the height of the new reaction
+    ChatMessage lastMessage = filteredMessages.getLast();
+    return messageCells.stream()
+                       .filter(cell -> cell.getItem() == lastMessage)
+                       .map(ChatMessageCell::getNode)
+                       .filter(node -> node.getParent() != null && node.isVisible())
+                       .anyMatch(node -> node.getLayoutY() + node.getHeight() <= messageListView.getHeight() + 1);
   }
 
   private boolean showDetails(ChatMessage previousMessage, ChatMessage currentMessage) {
