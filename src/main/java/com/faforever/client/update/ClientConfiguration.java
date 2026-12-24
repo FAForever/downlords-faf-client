@@ -37,6 +37,19 @@ public class ClientConfiguration {
     private SocketEndpoint chat;
     private UrlEndpoint api;
     private OAuthEndpoint oauth;
+    /**
+     * Base URL of the content server: maps, map previews and the game executable. Optional; when absent the client
+     * keeps the address it was built with.
+     */
+    private UrlEndpoint content;
+    /**
+     * Base URL replays are downloaded from. Optional.
+     */
+    private UrlEndpoint replay;
+    /**
+     * Base URL of the website. Optional.
+     */
+    private UrlEndpoint website;
   }
 
   @Data

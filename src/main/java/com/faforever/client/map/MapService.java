@@ -3,7 +3,6 @@ package com.faforever.client.map;
 import com.faforever.client.api.FafApiAccessor;
 import com.faforever.client.config.CacheNames;
 import com.faforever.client.config.ClientProperties;
-import com.faforever.client.config.ClientProperties.Vault;
 import com.faforever.client.domain.api.Map;
 import com.faforever.client.domain.api.MapType;
 import com.faforever.client.domain.api.MapVersion;
@@ -130,8 +129,6 @@ public class MapService implements InitializingBean, DisposableBean {
   private final ObservableList<MapVersion> installedMaps = JavaFxUtil.attachListToMap(
       FXCollections.synchronizedObservableList(FXCollections.observableArrayList()), mapsByFolderName);
   private final InvalidationListener mapsDirectoryInvalidationListener = observable -> tryLoadMaps();
-  private String mapDownloadUrlFormat;
-  private String mapPreviewUrlFormat;
   @VisibleForTesting
   Set<String> officialMaps = Set.of("SCMP_001", "SCMP_002", "SCMP_003", "SCMP_004", "SCMP_005", "SCMP_006", "SCMP_007",
                                     "SCMP_008", "SCMP_009", "SCMP_010", "SCMP_011", "SCMP_012", "SCMP_013", "SCMP_014",
@@ -155,9 +152,6 @@ public class MapService implements InitializingBean, DisposableBean {
 
   @Override
   public void afterPropertiesSet() {
-    Vault vault = clientProperties.getVault();
-    mapDownloadUrlFormat = vault.getMapDownloadUrlFormat();
-    mapPreviewUrlFormat = vault.getMapPreviewUrlFormat();
     WeakInvalidationListener weakDirectoryListener = new WeakInvalidationListener(mapsDirectoryInvalidationListener);
     JavaFxUtil.addListener(forgedAlliancePrefs.installationPathProperty(), weakDirectoryListener);
     JavaFxUtil.addAndTriggerListener(forgedAlliancePrefs.vaultBaseDirectoryProperty(), weakDirectoryListener);
@@ -319,7 +313,8 @@ public class MapService implements InitializingBean, DisposableBean {
     }
 
     try {
-      return loadPreview(getPreviewUrl(mapName, mapPreviewUrlFormat, previewSize), previewSize);
+      return loadPreview(getPreviewUrl(mapName, clientProperties.getVault().getMapPreviewUrlFormat(), previewSize),
+                         previewSize);
     } catch (MalformedURLException e) {
       log.warn("Could not create url from {}", mapName, e);
       return themeService.getThemeImage(ThemeService.NO_IMAGE_AVAILABLE);
@@ -396,7 +391,7 @@ public class MapService implements InitializingBean, DisposableBean {
       return Mono.empty();
     }
     try {
-      URL mapUrl = getDownloadUrl(technicalMapName, mapDownloadUrlFormat);
+      URL mapUrl = getDownloadUrl(technicalMapName, clientProperties.getVault().getMapDownloadUrlFormat());
       return downloadAndInstallMap(technicalMapName, mapUrl, null, null);
     } catch (MalformedURLException e) {
       throw new AssetLoadException("Could not download map", e, "map.download.error", technicalMapName);
