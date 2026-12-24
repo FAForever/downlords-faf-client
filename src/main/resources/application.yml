@@ -80,7 +80,11 @@ faf-client:
 
   translation-project-url: https://poeditor.com/join/project/2oWfdaZQZj
   client-config-url: https://content.faforever.com/dfc-config.json
+  # Tried in order when the address above can't be read
+  client-config-fallback-urls:
+    - https://content.ru.faforever.com/dfc-config.json
   client-config-connect-timeout: 10s
+  client-config-read-timeout: 10s
   user-agent: downlords-faf-client
 
   discord:

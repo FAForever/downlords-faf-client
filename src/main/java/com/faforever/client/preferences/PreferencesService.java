@@ -23,6 +23,8 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -128,13 +130,36 @@ public class PreferencesService implements InitializingBean {
       return clientConfiguration;
     }
 
-    URL url = new URL(clientProperties.getClientConfigUrl());
+    List<String> urls = new ArrayList<>();
+    urls.add(clientProperties.getClientConfigUrl());
+    urls.addAll(clientProperties.getClientConfigFallbackUrls());
+
+    IOException failure = null;
+    for (String url : urls) {
+      try {
+        clientConfiguration = readRemotePreferences(url);
+        return clientConfiguration;
+      } catch (IOException e) {
+        log.warn("Could not read remote preferences from `{}`", url, e);
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    throw failure;
+  }
+
+  private ClientConfiguration readRemotePreferences(String address) throws IOException {
+    URL url = new URL(address);
     HttpURLConnection urlConnection = (HttpURLConnection) url.openConnection();
     urlConnection.setConnectTimeout((int) clientProperties.getClientConfigConnectTimeout().toMillis());
+    // Without it a connection that is accepted and then stalls would never give the next address its turn.
+    urlConnection.setReadTimeout((int) clientProperties.getClientConfigReadTimeout().toMillis());
 
     try (Reader reader = new InputStreamReader(urlConnection.getInputStream(), StandardCharsets.UTF_8)) {
-      clientConfiguration = configurationReader.readValue(reader);
-      return clientConfiguration;
+      return configurationReader.readValue(reader);
     }
   }
 

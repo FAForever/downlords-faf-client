@@ -39,8 +39,14 @@ public class ClientProperties {
   private Statping statping = new Statping();
   private String translationProjectUrl;
   private String clientConfigUrl;
+  /**
+   * Addresses tried in order when the client config can't be read from {@link #clientConfigUrl}, for players whose
+   * network doesn't reach the main one.
+   */
+  private List<String> clientConfigFallbackUrls = new ArrayList<>();
   private boolean useRemotePreferences;
   private Duration clientConfigConnectTimeout = Duration.ofSeconds(30);
+  private Duration clientConfigReadTimeout = Duration.ofSeconds(30);
   private String userAgent;
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
@@ -177,6 +183,46 @@ public class ClientProperties {
     if (oauth != null) {
       this.oauth.setBaseUrl(oauth.getUrl());
     }
+
+    UrlEndpoint content = serverEndpoints.getContent();
+    if (content != null) {
+      String previousBaseUrl = this.vault.getBaseUrl();
+      String baseUrl = withoutTrailingSlash(content.getUrl());
+      this.vault.setBaseUrl(baseUrl);
+      this.vault.setMapDownloadUrlFormat(rebase(this.vault.getMapDownloadUrlFormat(), previousBaseUrl, baseUrl));
+      this.vault.setMapPreviewUrlFormat(rebase(this.vault.getMapPreviewUrlFormat(), previousBaseUrl, baseUrl));
+      this.forgedAlliance.setExeUrl(rebase(this.forgedAlliance.getExeUrl(), previousBaseUrl, baseUrl));
+    }
+
+    UrlEndpoint replay = serverEndpoints.getReplay();
+    if (replay != null) {
+      this.vault.setReplayDownloadUrlFormat(withoutTrailingSlash(replay.getUrl()) + "/%s");
+    }
+
+    UrlEndpoint website = serverEndpoints.getWebsite();
+    if (website != null) {
+      String previousBaseUrl = this.website.getBaseUrl();
+      String baseUrl = withoutTrailingSlash(website.getUrl());
+      this.website.setBaseUrl(baseUrl);
+      this.website.setReportUrl(rebase(this.website.getReportUrl(), previousBaseUrl, baseUrl));
+      this.website.setNewsHubUrl(rebase(this.website.getNewsHubUrl(), previousBaseUrl, baseUrl));
+      this.links.replaceAll((name, url) -> rebase(url, previousBaseUrl, baseUrl));
+    }
+  }
+
+  /**
+   * Moves an address that starts with {@code previousBaseUrl} to {@code baseUrl}; any other address is returned as it
+   * is.
+   */
+  private static String rebase(String url, String previousBaseUrl, String baseUrl) {
+    if (url == null || previousBaseUrl == null || previousBaseUrl.isEmpty() || !url.startsWith(previousBaseUrl)) {
+      return url;
+    }
+    return baseUrl + url.substring(previousBaseUrl.length());
+  }
+
+  private static String withoutTrailingSlash(String url) {
+    return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
   }
 
   @Data
