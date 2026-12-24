@@ -4,7 +4,10 @@ import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -51,6 +54,10 @@ public class ClientProperties {
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
+  /** The content address before the first endpoint moved it: the one the lobby's addresses name. */
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  private String shippedContentBaseUrl;
 
   @Data
   public static class News {
@@ -188,6 +195,9 @@ public class ClientProperties {
     if (content != null) {
       String previousBaseUrl = this.vault.getBaseUrl();
       String baseUrl = withoutTrailingSlash(content.getUrl());
+      if (shippedContentBaseUrl == null) {
+        shippedContentBaseUrl = previousBaseUrl;
+      }
       this.vault.setBaseUrl(baseUrl);
       this.vault.setMapDownloadUrlFormat(rebase(this.vault.getMapDownloadUrlFormat(), previousBaseUrl, baseUrl));
       this.vault.setMapPreviewUrlFormat(rebase(this.vault.getMapPreviewUrlFormat(), previousBaseUrl, baseUrl));
@@ -208,6 +218,15 @@ public class ClientProperties {
       this.website.setNewsHubUrl(rebase(this.website.getNewsHubUrl(), previousBaseUrl, baseUrl));
       this.links.replaceAll((name, url) -> rebase(url, previousBaseUrl, baseUrl));
     }
+  }
+
+  /**
+   * An address the lobby or the API named, on the content address of the selected endpoint. Those name the content
+   * address the client was shipped with (a player's avatar, for one), whichever endpoint the player selected; any
+   * other address is returned as it is.
+   */
+  public String onSelectedContent(String url) {
+    return rebase(url, shippedContentBaseUrl, vault.getBaseUrl());
   }
 
   /**
