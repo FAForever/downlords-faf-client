@@ -1,5 +1,6 @@
 package com.faforever.client.remote;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.fx.JavaFxUtil;
 import com.faforever.client.preferences.DataPrefs;
 import javafx.scene.image.Image;
@@ -27,6 +28,7 @@ import java.util.function.Supplier;
 public class AssetService {
 
   private final DataPrefs dataPrefs;
+  private final ClientProperties clientProperties;
 
   private final UrlValidator urlValidator = new UrlValidator();
 
@@ -59,8 +61,9 @@ public class AssetService {
         return new Image(cachePath.toUri().toURL().toExternalForm(), width, height, true, true, true);
       }
 
-      log.debug("Fetching image from {}", url);
-      Image image = new Image(urlString, width, height, true, true, true);
+      String address = clientProperties.onSelectedContent(urlString);
+      log.debug("Fetching image from {}", address);
+      Image image = new Image(address, width, height, true, true, true);
       JavaFxUtil.persistImage(image, cachePath, filename.substring(filename.lastIndexOf('.') + 1));
       return image;
     } catch (InvalidPathException | MalformedURLException e) {

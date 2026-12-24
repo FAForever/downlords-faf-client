@@ -67,6 +67,26 @@ public class ClientPropertiesTest {
   }
 
   @Test
+  public void testAnAddressTheLobbyNamedIsFetchedFromTheSelectedContentAddress() {
+    String avatar = "https://content.example.com/faf/avatars/a.png";
+    String elsewhere = "https://images.example.org/a.png";
+    assertEquals(avatar, instance.onSelectedContent(avatar));
+
+    ServerEndpoints region = endpoints();
+    region.setContent(urlEndpoint("https://content.region.example.com"));
+    instance.updateFromEndpoint(region);
+
+    assertEquals("https://content.region.example.com/faf/avatars/a.png", instance.onSelectedContent(avatar));
+    assertEquals(elsewhere, instance.onSelectedContent(elsewhere));
+
+    ServerEndpoints main = endpoints();
+    main.setContent(urlEndpoint("https://content.example.com"));
+    instance.updateFromEndpoint(main);
+
+    assertEquals(avatar, instance.onSelectedContent(avatar));
+  }
+
+  @Test
   public void testSwitchingBetweenEndpointsKeepsFollowingTheSelection() {
     ServerEndpoints region = endpoints();
     region.setContent(urlEndpoint("https://content.region.example.com"));
