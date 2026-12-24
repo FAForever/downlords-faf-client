@@ -100,6 +100,28 @@ public class ClientPropertiesTest {
   }
 
   @Test
+  public void testEndpointWithoutTheNewAddressesBringsTheShippedOnesBack() {
+    ServerEndpoints region = endpoints();
+    region.setContent(urlEndpoint("https://content.region.example.com"));
+    region.setReplay(urlEndpoint("https://replay.region.example.com"));
+    region.setWebsite(urlEndpoint("https://www.region.example.com"));
+
+    instance.updateFromEndpoint(region);
+    instance.updateFromEndpoint(endpoints());
+
+    assertEquals("https://content.example.com", instance.getVault().getBaseUrl());
+    assertEquals("https://content.example.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
+    assertEquals("https://content.example.com/maps/previews/%s/%s.png", instance.getVault().getMapPreviewUrlFormat());
+    assertEquals("https://content.example.com/faf/ForgedAlliance.exe", instance.getForgedAlliance().getExeUrl());
+    assertEquals("https://replay.example.com/%s", instance.getVault().getReplayDownloadUrlFormat());
+    assertEquals("https://www.example.com", instance.getWebsite().getBaseUrl());
+    assertEquals("https://www.example.com/account/report", instance.getWebsite().getReportUrl());
+    assertEquals("https://www.example.com/newshub", instance.getWebsite().getNewsHubUrl());
+    assertEquals("https://www.example.com/rules", instance.getLinks().get("linksRules"));
+    assertEquals("https://content.example.com/a.png", instance.onSelectedContent("https://content.example.com/a.png"));
+  }
+
+  @Test
   public void testEndpointWithoutTheNewAddressesChangesNothing() {
     instance.updateFromEndpoint(endpoints());
 
