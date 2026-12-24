@@ -54,10 +54,10 @@ public class ClientProperties {
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
-  /** The content address before the first endpoint moved it: the one the lobby's addresses name. */
+  /** The addresses the client ships with, for the endpoints that don't name their own. */
   @Getter(AccessLevel.NONE)
   @Setter(AccessLevel.NONE)
-  private String shippedContentBaseUrl;
+  private ShippedAddresses shipped;
 
   @Data
   public static class News {
@@ -168,7 +168,26 @@ public class ClientProperties {
     private String baseUrl;
   }
 
+  private record ShippedAddresses(
+      String contentBaseUrl,
+      String mapDownloadUrlFormat,
+      String mapPreviewUrlFormat,
+      String exeUrl,
+      String replayDownloadUrlFormat,
+      String websiteBaseUrl,
+      String reportUrl,
+      String newsHubUrl,
+      Map<String, String> links
+  ) {}
+
   public void updateFromEndpoint(ServerEndpoints serverEndpoints) {
+    if (shipped == null) {
+      shipped = new ShippedAddresses(vault.getBaseUrl(), vault.getMapDownloadUrlFormat(),
+                                     vault.getMapPreviewUrlFormat(), forgedAlliance.getExeUrl(),
+                                     vault.getReplayDownloadUrlFormat(), website.getBaseUrl(), website.getReportUrl(),
+                                     website.getNewsHubUrl(), new HashMap<>(links));
+    }
+
     UrlEndpoint user = serverEndpoints.getUser();
     if (user != null) {
       this.user.setBaseUrl(user.getUrl());
@@ -191,33 +210,26 @@ public class ClientProperties {
       this.oauth.setBaseUrl(oauth.getUrl());
     }
 
+    // An endpoint without one of these three uses the shipped addresses, also after one that had it was selected.
     UrlEndpoint content = serverEndpoints.getContent();
-    if (content != null) {
-      String previousBaseUrl = this.vault.getBaseUrl();
-      String baseUrl = withoutTrailingSlash(content.getUrl());
-      if (shippedContentBaseUrl == null) {
-        shippedContentBaseUrl = previousBaseUrl;
-      }
-      this.vault.setBaseUrl(baseUrl);
-      this.vault.setMapDownloadUrlFormat(rebase(this.vault.getMapDownloadUrlFormat(), previousBaseUrl, baseUrl));
-      this.vault.setMapPreviewUrlFormat(rebase(this.vault.getMapPreviewUrlFormat(), previousBaseUrl, baseUrl));
-      this.forgedAlliance.setExeUrl(rebase(this.forgedAlliance.getExeUrl(), previousBaseUrl, baseUrl));
-    }
+    String contentBaseUrl = content != null ? withoutTrailingSlash(content.getUrl()) : shipped.contentBaseUrl();
+    this.vault.setBaseUrl(contentBaseUrl);
+    this.vault.setMapDownloadUrlFormat(
+        rebase(shipped.mapDownloadUrlFormat(), shipped.contentBaseUrl(), contentBaseUrl));
+    this.vault.setMapPreviewUrlFormat(rebase(shipped.mapPreviewUrlFormat(), shipped.contentBaseUrl(), contentBaseUrl));
+    this.forgedAlliance.setExeUrl(rebase(shipped.exeUrl(), shipped.contentBaseUrl(), contentBaseUrl));
 
     UrlEndpoint replay = serverEndpoints.getReplay();
-    if (replay != null) {
-      this.vault.setReplayDownloadUrlFormat(withoutTrailingSlash(replay.getUrl()) + "/%s");
-    }
+    this.vault.setReplayDownloadUrlFormat(
+        replay != null ? withoutTrailingSlash(replay.getUrl()) + "/%s" : shipped.replayDownloadUrlFormat());
 
     UrlEndpoint website = serverEndpoints.getWebsite();
-    if (website != null) {
-      String previousBaseUrl = this.website.getBaseUrl();
-      String baseUrl = withoutTrailingSlash(website.getUrl());
-      this.website.setBaseUrl(baseUrl);
-      this.website.setReportUrl(rebase(this.website.getReportUrl(), previousBaseUrl, baseUrl));
-      this.website.setNewsHubUrl(rebase(this.website.getNewsHubUrl(), previousBaseUrl, baseUrl));
-      this.links.replaceAll((name, url) -> rebase(url, previousBaseUrl, baseUrl));
-    }
+    String websiteBaseUrl = website != null ? withoutTrailingSlash(website.getUrl()) : shipped.websiteBaseUrl();
+    this.website.setBaseUrl(websiteBaseUrl);
+    this.website.setReportUrl(rebase(shipped.reportUrl(), shipped.websiteBaseUrl(), websiteBaseUrl));
+    this.website.setNewsHubUrl(rebase(shipped.newsHubUrl(), shipped.websiteBaseUrl(), websiteBaseUrl));
+    this.links.replaceAll((name, url) -> rebase(shipped.links().getOrDefault(name, url), shipped.websiteBaseUrl(),
+                                                websiteBaseUrl));
   }
 
   /**
@@ -226,7 +238,7 @@ public class ClientProperties {
    * other address is returned as it is.
    */
   public String onSelectedContent(String url) {
-    return rebase(url, shippedContentBaseUrl, vault.getBaseUrl());
+    return shipped == null ? url : rebase(url, shipped.contentBaseUrl(), vault.getBaseUrl());
   }
 
   /**
