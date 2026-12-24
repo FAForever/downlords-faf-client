@@ -3,6 +3,7 @@ package com.faforever.client.fa.relay.ice;
 import com.faforever.client.api.FafApiAccessor;
 import com.faforever.client.api.IceServerResponse;
 import com.faforever.client.api.IceSession;
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.mapstruct.MapperSetup;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
@@ -38,10 +39,13 @@ public class CoturnServiceTest extends ServiceTest {
   private IceServerMapper iceServerMapper = Mappers.getMapper(IceServerMapper.class);
   @Spy
   private ForgedAlliancePrefs forgedAlliancePrefs;
+  @Spy
+  private ClientProperties clientProperties = new ClientProperties();
 
   @BeforeEach
   public void setUp() throws Exception {
     MapperSetup.injectMappers(iceServerMapper);
+    clientProperties.getApi().setBaseUrl("https://api.region.example.com");
   }
 
   @Test
@@ -79,6 +83,40 @@ public class CoturnServiceTest extends ServiceTest {
                 .verifyComplete();
 
     verify(fafApiAccessor).getApiObject(endsWith("123"), eq(IceSession.class));
+  }
+
+  @Test
+  public void testGetIceSessionKeepsTheEndpointsOwnRelayBesideThePreferredOnes() {
+    forgedAlliancePrefs.getPreferredCoturnIds().add("1");
+
+    CoturnServer endpointRelay = coturnServer("turn.region.example.com");
+    CoturnServer selectedServer = coturnServer("1");
+    when(fafApiAccessor.getApiObject(any(), any())).thenReturn(Mono.just(
+        new IceSession("someSessionId", false, List.of(endpointRelay, coturnServer("0"), selectedServer))));
+
+    StepVerifier.create(instance.getIceSession(123))
+                .assertNext(session -> assertThat(session.servers(), contains(endpointRelay, selectedServer)))
+                .verifyComplete();
+  }
+
+  @Test
+  public void testGetIceSessionOutdatedPreferenceKeepsAllBesideTheEndpointsOwnRelay() {
+    forgedAlliancePrefs.getPreferredCoturnIds().add("gone");
+
+    CoturnServer endpointRelay = coturnServer("turn.region.example.com");
+    CoturnServer otherServer = coturnServer("0");
+    when(fafApiAccessor.getApiObject(any(), any())).thenReturn(
+        Mono.just(new IceSession("someSessionId", false, List.of(endpointRelay, otherServer))));
+
+    StepVerifier.create(instance.getIceSession(123))
+                .assertNext(session -> assertThat(session.servers(), contains(endpointRelay, otherServer)))
+                .verifyComplete();
+  }
+
+  private static CoturnServer coturnServer(String id) {
+    CoturnServer server = new CoturnServer();
+    server.setId(id);
+    return server;
   }
 
   @Test
