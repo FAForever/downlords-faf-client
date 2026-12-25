@@ -2,8 +2,10 @@ package com.faforever.client.player;
 
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.test.ServiceTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 
@@ -13,12 +15,16 @@ import java.util.Locale;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 
+@Isolated("Changes the default locale")
 public class CountryFlagServiceTest extends ServiceTest {
+
+  private final Locale defaultLocale = Locale.getDefault();
 
   @InjectMocks
   private CountryFlagService instance;
@@ -29,6 +35,20 @@ public class CountryFlagServiceTest extends ServiceTest {
   @BeforeEach
   public void setUp() {
     lenient().when(i18n.getCountryNameLocalized(anyString())).thenReturn(""); //Default result to avoid nullPointers
+  }
+
+  @AfterEach
+  public void restoreDefaultLocale() {
+    Locale.setDefault(defaultLocale);
+  }
+
+  @Test
+  public void shouldFindFlagWithTurkishDefaultLocale() {
+    //Arrange
+    Locale.setDefault(Locale.of("tr"));
+
+    //Act & Assert
+    assertTrue(instance.getCountryFlagUrl("IT").isPresent());
   }
 
   @Test

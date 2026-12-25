@@ -77,7 +77,7 @@ public class CountryFlagService {
     if (NON_COUNTRY_CODES.contains(country)) {
       imageName = "earth";
     } else {
-      imageName = country.toLowerCase();
+      imageName = country.toLowerCase(Locale.ROOT);
     }
 
     String path = "/images/flags/" + imageName + ".png";
