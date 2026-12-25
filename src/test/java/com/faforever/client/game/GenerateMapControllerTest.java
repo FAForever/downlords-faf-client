@@ -3,10 +3,13 @@ package com.faforever.client.game;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.map.generator.GenerationType;
 import com.faforever.client.map.generator.GeneratorOptions;
+import com.faforever.client.map.generator.MapGenerationResult;
 import com.faforever.client.map.generator.MapGeneratorService;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.preferences.GeneratorPrefs;
 import com.faforever.client.test.PlatformTest;
+import com.faforever.client.theme.UiService;
+import com.faforever.client.ui.dialog.Dialog;
 import javafx.collections.FXCollections;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,9 +18,14 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,8 +35,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,6 +53,8 @@ public class GenerateMapControllerTest extends PlatformTest {
   private MapGeneratorService mapGeneratorService;
   @Mock
   private I18n i18n;
+  @Mock
+  private UiService uiService;
   @Spy
   private GeneratorPrefs generatorPrefs;
 
@@ -61,6 +74,7 @@ public class GenerateMapControllerTest extends PlatformTest {
     generatorPrefs.reclaimDensityMaxProperty().unbind();
     generatorPrefs.resourceDensityMinProperty().unbind();
     generatorPrefs.resourceDensityMaxProperty().unbind();
+    generatorPrefs.mapCountGeneration().unbind();
   }
 
   @BeforeEach
@@ -537,6 +551,128 @@ public class GenerateMapControllerTest extends PlatformTest {
     assertNull(result.propStyle());
     assertNull(result.resourceDensity());
     assertNull(result.reclaimDensity());
+  }
+
+  @Test
+  public void testGenerateMultipleMapsPicksOptionsForEveryMap() {
+    generatorPrefs.setMapCountGeneration(50);
+    generatorPrefs.setCustomStyle(true);
+    generatorPrefs.setResourceDensityMin(5);
+    generatorPrefs.setResourceDensityMax(5);
+    generatorPrefs.setReclaimDensityMin(10);
+    generatorPrefs.setReclaimDensityMax(10);
+    instance.terrainCheckComboBox.getItems().setAll("TERRAIN_1", "TERRAIN_2");
+    instance.terrainCheckComboBox.getCheckModel().check(0);
+    instance.biomeCheckComboBox.getItems().setAll("BIOME_1", "BIOME_2");
+    instance.biomeCheckComboBox.getCheckModel().checkAll();
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(Mono.just(List.of()));
+
+    ArgumentCaptor<GeneratorOptions> optionsCaptor = ArgumentCaptor.forClass(GeneratorOptions.class);
+    ArgumentCaptor<Integer> mapCountCaptor = ArgumentCaptor.forClass(Integer.class);
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(mapGeneratorService, times(2)).generateMultipleMapsWithResults(optionsCaptor.capture(),
+                                                                          mapCountCaptor.capture(), isNull());
+
+    List<GeneratorOptions> options = optionsCaptor.getAllValues();
+    assertEquals(Set.of("BIOME_1", "BIOME_2"),
+                 options.stream().map(GeneratorOptions::textureStyle).collect(Collectors.toSet()));
+    assertEquals(Set.of("TERRAIN_1"),
+                 options.stream().map(GeneratorOptions::terrainStyle).collect(Collectors.toSet()));
+    assertEquals(50, mapCountCaptor.getAllValues().stream().mapToInt(Integer::intValue).sum());
+  }
+
+  @Test
+  public void testGenerateMultipleMapsWithSameOptionsInOneRun() {
+    generatorPrefs.setMapCountGeneration(5);
+    instance.mapStyleCheckComboBox.getItems().setAll("STYLE_1", "STYLE_2");
+    instance.mapStyleCheckComboBox.getCheckModel().check(0);
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(Mono.just(List.of()));
+
+    ArgumentCaptor<GeneratorOptions> captor = ArgumentCaptor.forClass(GeneratorOptions.class);
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(mapGeneratorService).generateMultipleMapsWithResults(captor.capture(), eq(5), isNull());
+
+    assertEquals("STYLE_1", captor.getValue().style());
+  }
+
+  @Test
+  public void testGenerateMultipleMapsRunsOneAfterAnotherAndShowsAllMaps() {
+    generatorPrefs.setMapCountGeneration(50);
+    instance.mapStyleCheckComboBox.getItems().setAll("STYLE_1", "STYLE_2");
+    instance.mapStyleCheckComboBox.getCheckModel().checkAll();
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    GeneratorOptions options = GeneratorOptions.builder().build();
+    MapGenerationResult firstMap = new MapGenerationResult("map1", options, Path.of("map1"), Optional.empty());
+    MapGenerationResult secondMap = new MapGenerationResult("map2", options, Path.of("map2"), Optional.empty());
+    Sinks.One<List<MapGenerationResult>> firstRun = Sinks.one();
+    Sinks.One<List<MapGenerationResult>> secondRun = Sinks.one();
+    MapSelectionController mapSelectionController = mock(MapSelectionController.class);
+    when(uiService.loadFxml("theme/play/generate_map_selection.fxml")).thenReturn(mapSelectionController);
+    when(uiService.showInDialog(any(), any(), any())).thenReturn(mock(Dialog.class));
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(firstRun.asMono(),
+                                                                                   secondRun.asMono());
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+    verify(mapGeneratorService).generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(), isNull());
+
+    runOnFxThreadAndWait(() -> firstRun.tryEmitValue(List.of(firstMap)));
+    verify(mapGeneratorService, times(2)).generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                                          isNull());
+    assertTrue(instance.progressLabel.isVisible());
+
+    runOnFxThreadAndWait(() -> secondRun.tryEmitValue(List.of(secondMap)));
+    verify(mapSelectionController).setMapResults(List.of(firstMap, secondMap));
+    assertFalse(instance.progressLabel.isVisible());
+  }
+
+  @Test
+  public void testGenerateMultipleMapsWithFixedSeedGeneratesOneMap() {
+    generatorPrefs.setMapCountGeneration(50);
+    generatorPrefs.setFixedSeed(true);
+    generatorPrefs.setSeed("100");
+    instance.mapStyleCheckComboBox.getItems().setAll("STYLE_1", "STYLE_2");
+    instance.mapStyleCheckComboBox.getCheckModel().checkAll();
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             anyLong())).thenReturn(Mono.just(List.of()));
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(mapGeneratorService).generateMultipleMapsWithResults(any(GeneratorOptions.class), eq(1), eq(100L));
+  }
+
+  @Test
+  public void testGenerateMultipleMapsWithCommandLineArgsRunsOnce() {
+    generatorPrefs.setMapCountGeneration(50);
+    generatorPrefs.setCommandLineArgs("--test");
+    instance.mapStyleCheckComboBox.getItems().setAll("STYLE_1", "STYLE_2");
+    instance.mapStyleCheckComboBox.getCheckModel().checkAll();
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(Mono.just(List.of()));
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(mapGeneratorService).generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(), isNull());
   }
 
   @Test
