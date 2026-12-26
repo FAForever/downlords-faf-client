@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.URL;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -28,6 +29,10 @@ public class ClientPropertiesTest {
     instance.getWebsite().setNewsHubUrl("https://www.faforever.com/newshub");
     instance.getLinks().put("linksRules", "https://www.faforever.com/rules");
     instance.getLinks().put("twitch", "https://twitch.tv/faflive");
+    instance.getIceAdapter().setDownloadUrlFormats(
+        List.of("https://downloads.faforever.com/ice-adapter/%1$s.jar", "https://github.com/FAForever/%1$s.jar"));
+    instance.getJuiceIceAdapter().setWindowsDownloadUrlFormats(List.of("https://downloads.faforever.com/juice/%1$s.exe"));
+    instance.getJuiceIceAdapter().setLinuxDownloadUrlFormats(List.of("https://downloads.faforever.com/juice/%1$s"));
   }
 
   @Test
@@ -57,12 +62,14 @@ public class ClientPropertiesTest {
   public void testUrlsFafGaveAreOpenedInTheRegion() throws Exception {
     URL map = URI.create("https://content.faforever.com/maps/a.v0001.zip").toURL();
     URL file = URI.create("file:/C:/maps/a.zip").toURL();
-    URL noUri = new URL("https://example.org/a map.zip");
+    URL withSpace = new URL("https://content.faforever.com/faf/avatars/a b.png");
+    URL other = new URL("https://example.org/a map.zip");
     instance.setRegion(ServerRegion.RUSSIA);
 
     assertEquals("https://content.ru.faforever.com/maps/a.v0001.zip", instance.inRegion(map).toExternalForm());
     assertEquals(file, instance.inRegion(file));
-    assertEquals(noUri, instance.inRegion(noUri));
+    assertEquals("https://content.ru.faforever.com/faf/avatars/a b.png", instance.inRegion(withSpace).toExternalForm());
+    assertEquals(other, instance.inRegion(other));
   }
 
   @Test
@@ -94,6 +101,12 @@ public class ClientPropertiesTest {
     assertEquals("https://www." + shippedDomain + "/newshub", instance.getWebsite().getNewsHubUrl());
     assertEquals("https://www." + shippedDomain + "/rules", instance.getLinks().get("linksRules"));
     assertEquals("https://twitch.tv/faflive", instance.getLinks().get("twitch"));
+    assertEquals(List.of("https://downloads." + shippedDomain + "/ice-adapter/%1$s.jar", "https://github.com/FAForever/%1$s.jar"),
+                 instance.getIceAdapter().getDownloadUrlFormats());
+    assertEquals(List.of("https://downloads." + shippedDomain + "/juice/%1$s.exe"),
+                 instance.getJuiceIceAdapter().getWindowsDownloadUrlFormats());
+    assertEquals(List.of("https://downloads." + shippedDomain + "/juice/%1$s"),
+                 instance.getJuiceIceAdapter().getLinuxDownloadUrlFormats());
   }
 
   private static ServerEndpoints endpoint(String domain) {

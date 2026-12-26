@@ -1,6 +1,5 @@
 package com.faforever.client.map;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.test.PlatformTest;
@@ -35,7 +34,7 @@ public class DownloadMapTaskTest extends PlatformTest {
 
   @BeforeEach
   public void setUp() throws Exception {
-    instance = new DownloadMapTask(i18n, forgedAlliancePrefs, new ClientProperties());
+    instance = new DownloadMapTask(i18n, forgedAlliancePrefs);
     forgedAlliancePrefs.setVaultBaseDirectory(tempDirectory);
     mapsDirectory = Files.createDirectory(tempDirectory.resolve("maps"));
   }

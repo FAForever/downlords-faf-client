@@ -1,6 +1,5 @@
 package com.faforever.client.replay;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.server.GameInfo;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.game.GameService;
@@ -51,7 +50,6 @@ public class ReplayServer {
   private final GameService gameService;
   @Qualifier("userWebClient")
   private final ObjectFactory<WebClient> userWebClientFactory;
-  private final ClientProperties clientProperties;
 
   private DisposableServer tcpServer;
   private Connection remoteReplayConnection;
@@ -103,7 +101,6 @@ public class ReplayServer {
                                                                         .retrieve()
                                                                         .bodyToMono(HmacAccess.class)
                                                                         .map(HmacAccess::accessUrl)
-                                                                        .map(clientProperties::inRegion)
                                                                         .flatMap(url -> HttpClient.newConnection()
                                                                                                   .doOnConnect(
                                                                                                       config -> log.info(
