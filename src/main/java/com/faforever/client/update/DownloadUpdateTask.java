@@ -1,6 +1,8 @@
 package com.faforever.client.update;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
+import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.CompletableTask;
 import com.faforever.client.task.ResourceLocks;
@@ -26,15 +28,17 @@ public class DownloadUpdateTask extends CompletableTask<Path> {
 
   private final I18n i18n;
   private final DataPrefs dataPrefs;
+  private final ClientProperties clientProperties;
 
   private UpdateInfo updateInfo;
 
   @Autowired
-  public DownloadUpdateTask(I18n i18n, DataPrefs dataPrefs) {
+  public DownloadUpdateTask(I18n i18n, DataPrefs dataPrefs, ClientProperties clientProperties) {
     super(Priority.MEDIUM);
 
     this.i18n = i18n;
     this.dataPrefs = dataPrefs;
+    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -49,7 +53,8 @@ public class DownloadUpdateTask extends CompletableTask<Path> {
     Path tempFile = Files.createTempFile(targetFile.getParent(), "update", null);
 
       ResourceLocks.acquireDownloadLock();
-    try (InputStream inputStream = url.openStream(); OutputStream outputStream = Files.newOutputStream(tempFile)) {
+    try (InputStream inputStream = RegionalConnection.open(url, clientProperties).getInputStream();
+         OutputStream outputStream = Files.newOutputStream(tempFile)) {
       ByteCopier.from(inputStream)
           .to(outputStream)
                 .totalBytes(updateInfo.size())

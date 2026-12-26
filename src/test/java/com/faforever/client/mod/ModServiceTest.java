@@ -1,6 +1,7 @@
 package com.faforever.client.mod;
 
 import com.faforever.client.api.FafApiAccessor;
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.api.ModType;
 import com.faforever.client.domain.api.ModVersion;
 import com.faforever.client.fx.PlatformService;
@@ -334,7 +335,7 @@ public class ModServiceTest extends PlatformTest {
   }
 
   private DownloadModTask stubDownloadModTask() {
-    return new DownloadModTask(i18n, dataPrefs, forgedAlliancePrefs) {
+    return new DownloadModTask(i18n, dataPrefs, forgedAlliancePrefs, new ClientProperties()) {
       @Override
       protected Void call() {
         return null;

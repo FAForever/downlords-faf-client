@@ -3,6 +3,7 @@ package com.faforever.client.login;
 import com.faforever.client.builders.ClientConfigurationBuilder;
 import com.faforever.client.api.DeviceCodeResponse;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.config.ServerRegion;
 import com.faforever.client.fx.PlatformService;
 import com.faforever.client.game.GameRunner;
 import com.faforever.client.game.GameService;
@@ -109,6 +110,61 @@ public class LoginControllerTest extends PlatformTest {
     verify(loginService).loginWithRefreshToken();
     assertTrue(instance.loginProgressPane.isVisible());
     assertFalse(instance.loginFormPane.isVisible());
+  }
+
+  @Test
+  public void testRegionIsKeptAndMovesTheAddresses() {
+    runOnFxThreadAndWait(() -> {
+      instance.environmentComboBox.getItems().clear();
+      clientProperties.getApi().setBaseUrl("https://api.faforever.com");
+      instance.regionComboBox.getSelectionModel().select(ServerRegion.RUSSIA);
+    });
+    assertThat(loginPrefs.getRegion(), is(ServerRegion.RUSSIA));
+    assertThat(clientProperties.getApi().getBaseUrl(), is("https://api.ru.faforever.com"));
+    assertThat(instance.apiBaseUrlField.getText(), is("https://api.ru.faforever.com"));
+
+    clientProperties.setRegion(ServerRegion.DEFAULT);
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+    assertThat(instance.regionComboBox.getValue(), is(ServerRegion.RUSSIA));
+    assertThat(clientProperties.getRegion(), is(ServerRegion.RUSSIA));
+  }
+
+  @Test
+  public void testLoginWaitsForTheConfigWithoutHoldingTheWindow() {
+    CompletableFuture<ClientConfiguration> config = new CompletableFuture<>();
+    clientProperties.setUseRemotePreferences(true);
+    when(preferencesService.getRemotePreferencesAsync()).thenReturn(config);
+    when(loginService.startDeviceLogin()).thenReturn(Mono.just(DEVICE_CODE));
+    when(loginService.login(DEVICE_CODE)).thenReturn(Mono.empty());
+
+    runOnFxThreadAndWait(() -> {
+      reinitialize(instance);
+      instance.onLoginButtonClicked();
+      instance.onLoginButtonClicked();
+    });
+    assertTrue(instance.loginProgressPane.isVisible());
+    verify(loginService, never()).startDeviceLogin();
+
+    config.complete(ClientConfigurationBuilder.create().defaultValues().get());
+    WaitForAsyncUtils.waitForFxEvents();
+    verify(loginService).startDeviceLogin();
+  }
+
+  @Test
+  public void testLoginClickDuringTheConfigReadLeavesTheSavedSignInAlone() {
+    CompletableFuture<ClientConfiguration> config = new CompletableFuture<>();
+    clientProperties.setUseRemotePreferences(true);
+    when(preferencesService.getRemotePreferencesAsync()).thenReturn(config);
+    loginPrefs.setRefreshToken("asd");
+
+    runOnFxThreadAndWait(() -> {
+      reinitialize(instance);
+      instance.onLoginButtonClicked();
+    });
+    config.complete(ClientConfigurationBuilder.create().defaultValues().get());
+    WaitForAsyncUtils.waitForFxEvents();
+    verify(loginService).loginWithRefreshToken();
+    verify(loginService, never()).startDeviceLogin();
   }
 
   @Test
@@ -363,7 +419,7 @@ public class LoginControllerTest extends PlatformTest {
   @Test
   public void testOnDownloadUpdateButtonClicked() {
     UpdateInfo updateInfo = new UpdateInfo(null, null, null, 5, null, false);
-    DownloadUpdateTask downloadUpdateTask = new DownloadUpdateTask(i18n, dataPrefs);
+    DownloadUpdateTask downloadUpdateTask = new DownloadUpdateTask(i18n, dataPrefs, clientProperties);
     when(clientUpdateService.downloadAndInstallInBackground(updateInfo)).thenReturn(downloadUpdateTask);
 
     ReflectionTestUtils.setField(instance, "updateInfoFuture", CompletableFuture.completedFuture(updateInfo));

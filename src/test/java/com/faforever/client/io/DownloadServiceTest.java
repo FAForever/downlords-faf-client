@@ -1,8 +1,10 @@
 package com.faforever.client.io;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.test.ServiceTest;
 import org.junit.jupiter.api.Test;
 import org.mockito.InjectMocks;
+import org.mockito.Spy;
 import org.springframework.core.io.ClassPathResource;
 
 import java.nio.file.Files;
@@ -17,6 +19,9 @@ public class DownloadServiceTest extends ServiceTest {
   private static final String SAMPLE_FILE_CHECKSUM = "b53227da4280f0e18270f21dd77c91d0";
 
 
+
+  @Spy
+  private ClientProperties clientProperties;
 
   @InjectMocks
   private DownloadService instance;

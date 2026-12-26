@@ -33,7 +33,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
   private static final InetAddress LOOPBACK_ADDRESS = InetAddress.getLoopbackAddress();
   private static final String CONFIG = """
-      {"endpoints": [{"name": "Region", "content": {"url": "https://content.region.example.com"}}]}""";
+      {"endpoints": [{"name": "Main", "api": {"url": "https://api.faforever.com"}}]}""";
 
   private PreferencesService instance;
   private HttpServer configServer;
@@ -68,7 +68,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
-    assertEquals("Region", configuration.getEndpoints().getFirst().getName());
+    assertEquals("Main", configuration.getEndpoints().getFirst().getName());
   }
 
   @Test
@@ -78,7 +78,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
-    assertEquals("https://content.region.example.com", configuration.getEndpoints().getFirst().getContent().getUrl());
+    assertEquals("https://api.faforever.com", configuration.getEndpoints().getFirst().getApi().getUrl());
   }
 
   @Test
@@ -91,7 +91,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
-    assertEquals("Region", configuration.getEndpoints().getFirst().getName());
+    assertEquals("Main", configuration.getEndpoints().getFirst().getName());
   }
 
   @Test

@@ -106,6 +106,17 @@
                         <CheckBox fx:id="rememberMeCheckBox" text="%login.remember"/>
                     </children>
                 </HBox>
+                <VBox alignment="CENTER" spacing="5.0" VBox.vgrow="NEVER">
+                    <children>
+                        <HBox alignment="CENTER" spacing="10.0">
+                            <children>
+                                <Label minWidth="-Infinity" text="%login.region"/>
+                                <ComboBox fx:id="regionComboBox"/>
+                            </children>
+                        </HBox>
+                        <Label text="%login.region.hint"/>
+                    </children>
+                </VBox>
                 <GridPane fx:id="serverConfigPane" alignment="CENTER" hgap="5.0" maxWidth="500.0" vgap="5.0"
                           VBox.vgrow="NEVER">
                     <columnConstraints>

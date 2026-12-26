@@ -169,6 +169,7 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
                                  .retrieve()
                                  .bodyToMono(HmacAccess.class)
                                  .map(HmacAccess::accessUrl)
+                                 .map(clientProperties::inRegion)
                                  .zipWith(tokenRetriever.getRefreshedTokenValue())
                                  .map(TupleUtils.function(
                                      (lobbyUrl, token) -> new Config(token, Version.getCurrentVersion(),

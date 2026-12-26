@@ -4,6 +4,7 @@ import com.faforever.client.api.DeviceCodeResponse;
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.config.ClientProperties.Irc;
 import com.faforever.client.config.ClientProperties.User;
+import com.faforever.client.config.ServerRegion;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
 import com.faforever.client.fx.JavaFxUtil;
 import com.faforever.client.fx.NodeController;
@@ -48,6 +49,7 @@ import org.springframework.stereotype.Component;
 
 import java.net.SocketTimeoutException;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 @Component
@@ -78,6 +80,7 @@ public class LoginController extends NodeController<Pane> {
   public Button copyCodeButton;
   public Hyperlink verificationUriHyperlink;
   public ComboBox<ServerEndpoints> environmentComboBox;
+  public ComboBox<ServerRegion> regionComboBox;
   public Button downloadUpdateButton;
   public Button playOfflineButton;
   public Label loginErrorLabel;
@@ -95,12 +98,16 @@ public class LoginController extends NodeController<Pane> {
   CompletableFuture<UpdateInfo> updateInfoFuture;
   private CompletableFuture<Void> initializeFuture;
   private CompletableFuture<Void> loginFuture;
+  /** The config asked for an update, or the saved sign-in is already being used: no new sign-in to start. */
+  private volatile boolean initializedToOtherPane;
   private String verificationUriComplete;
 
   @Override
   protected void onInitialize() {
     JavaFxUtil.bindManagedToVisible(downloadUpdateButton, loginErrorLabel, loginFormPane,
         serverConfigPane, errorPane, loginProgressPane, deviceCodePane, messagesContainer, loginButton);
+    // Before anything asks FAF: the client config and the update check take the player's way, too.
+    initializeRegion();
     updateInfoFuture = clientUpdateService.getNewestUpdate();
 
     messagesContainer.setVisible(false);
@@ -169,6 +176,7 @@ public class LoginController extends NodeController<Pane> {
               shouldUpdate = Version.shouldUpdate(Version.getCurrentVersion(), minimumVersion);
 
               if (shouldUpdate) {
+                initializedToOtherPane = true;
                 fxApplicationThreadExecutor.execute(() -> showClientOutdatedPane(minimumVersion));
                 return;
               }
@@ -185,6 +193,7 @@ public class LoginController extends NodeController<Pane> {
             });
 
                                              if (loginPrefs.isRememberMe() && loginPrefs.getRefreshToken() != null) {
+                                               initializedToOtherPane = true;
                                                loginWithToken();
                                              }
                                            }).exceptionally(throwable -> {
@@ -194,6 +203,30 @@ public class LoginController extends NodeController<Pane> {
     } else {
       initializeFuture = CompletableFuture.completedFuture(null);
     }
+  }
+
+  private void initializeRegion() {
+    ServerRegion region = Objects.requireNonNullElse(loginPrefs.getRegion(), ServerRegion.DEFAULT);
+    clientProperties.setRegion(region);
+
+    regionComboBox.setConverter(new StringConverter<>() {
+      @Override
+      public String toString(ServerRegion serverRegion) {
+        return serverRegion == null ? null : i18n.get(serverRegion.getI18nKey());
+      }
+
+      @Override
+      public ServerRegion fromString(String string) {
+        throw new UnsupportedOperationException("Not supported");
+      }
+    });
+    regionComboBox.getItems().setAll(ServerRegion.values());
+    regionComboBox.getSelectionModel().select(region);
+    regionComboBox.getSelectionModel().selectedItemProperty().subscribe((oldRegion, newRegion) -> {
+      loginPrefs.setRegion(newRegion);
+      clientProperties.setRegion(newRegion);
+      populateEndpointFields();
+    });
   }
 
   private void showClientOutdatedPane(String minimumVersion) {
@@ -207,6 +240,7 @@ public class LoginController extends NodeController<Pane> {
         downloadUpdateButton.setVisible(true);
       }
 
+      loginProgressPane.setVisible(false);
       loginFormPane.setDisable(true);
       loginFormPane.setVisible(false);
       loginButton.setVisible(false);
@@ -248,7 +282,20 @@ public class LoginController extends NodeController<Pane> {
       return;
     }
 
-    initializeFuture.join();
+    if (!initializeFuture.isDone()) {
+      // The config may take as long as its limits allow; the window has to stay usable meanwhile.
+      showLoginProgress();
+      loginFuture = initializeFuture.thenRunAsync(() -> {
+        if (!initializedToOtherPane) {
+          startLogin();
+        }
+      }, fxApplicationThreadExecutor);
+      return;
+    }
+    startLogin();
+  }
+
+  private void startLogin() {
 
     clientProperties.getUser()
         .setBaseUrl(userUrlField.getText());
