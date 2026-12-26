@@ -17,11 +17,13 @@ import org.springframework.context.annotation.Scope;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 
 @Slf4j
@@ -46,6 +48,7 @@ public class GenerateMapTask extends CompletableTask<List<String>> {
   private String mapName;
   private int mapCount;
   private Long seed;
+  private long timeoutSeconds = MapGeneratorService.GENERATION_TIMEOUT_SECONDS;
 
   @Autowired
   public GenerateMapTask(NotificationService notificationService, I18n i18n, OperatingSystem operatingSystem,
@@ -109,7 +112,7 @@ public class GenerateMapTask extends CompletableTask<List<String>> {
                String.join(" ", processBuilder.command()));
 
       Process process = processBuilder.start();
-      Set<String> generatedMapNames = new HashSet<>();
+      Set<String> generatedMapNames = Collections.synchronizedSet(new LinkedHashSet<>());
       OsUtils.gobbleLines(process.getInputStream(), msg -> {
         generatorLogger.info(msg);
         Matcher matcher = MapGeneratorService.GENERATED_MAP_PATTERN.matcher(msg);
@@ -118,21 +121,31 @@ public class GenerateMapTask extends CompletableTask<List<String>> {
         }
       });
       OsUtils.gobbleLines(process.getErrorStream(), generatorLogger::error);
-      process.waitFor(MapGeneratorService.GENERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-      if (process.isAlive() && generatorOptions.commandLineArgs() != null && !generatorOptions.commandLineArgs()
-                                                                                              .contains(
-                                                                                                  "--visualize")) {
+      boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+      List<String> mapNames = List.copyOf(generatedMapNames);
+      if (!finished && !isVisualize()) {
         log.warn("Map generation timed out, killing process");
-        process.destroyForcibly();
+        process.destroyForcibly().waitFor();
+        // The generator prints the name of a map before it generates it, so the last map is not complete
+        if (mapNames.size() <= 1) {
+          throw new TimeoutException("Map generation timed out");
+        }
+        mapNames = mapNames.subList(0, mapNames.size() - 1);
         notificationService.addImmediateErrorNotification(new RuntimeException("Map generation timed out"),
                                                           "game.mapGeneration.failed.message");
       }
 
-      log.info("Successfully generated {} map(s): {}", generatedMapNames.size(), generatedMapNames);
-      return generatedMapNames.stream().toList();
+      log.info("Successfully generated {} map(s): {}", mapNames.size(), mapNames);
+      return mapNames;
     } catch (Exception e) {
       log.error("Could not start map generator", e);
       throw new RuntimeException(e);
     }
+  }
+
+  private boolean isVisualize() {
+    return generatorOptions != null && generatorOptions.commandLineArgs() != null && generatorOptions.commandLineArgs()
+                                                                                                     .contains(
+                                                                                                         "--visualize");
   }
 }

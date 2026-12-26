@@ -52,6 +52,7 @@ import reactor.core.publisher.Mono;
 import java.security.InvalidParameterException;
 import java.text.NumberFormat;
 import java.text.ParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -427,20 +428,24 @@ public class GenerateMapController extends NodeController<Pane> {
                                                             .collect(Collectors.groupingBy(Function.identity(),
                                                                                            Collectors.counting()));
 
+      List<MapGenerationResult> results = new ArrayList<>();
       Flux.fromIterable(mapCountByOptions.entrySet())
           .concatMap(entry -> mapGeneratorService.generateMultipleMapsWithResults(entry.getKey(),
                                                                                   entry.getValue().intValue(), seed))
           .flatMapIterable(Function.identity())
-          .collectList()
           .publishOn(fxApplicationThreadExecutor.asScheduler())
           .doOnTerminate(() -> progressLabel.setVisible(false))
-          .subscribe(results -> {
+          .subscribe(results::add, throwable -> {
+            // Maps of the runs before the failed one are complete and can still be selected
+            showMapSelectionDialog(results);
+            handleGenerationException(throwable);
+          }, () -> {
             if (results.isEmpty()) {
               notificationService.addImmediateWarnNotification("game.generateMap.selection.noMaps");
               return;
             }
             showMapSelectionDialog(results);
-          }, this::handleGenerationException);
+          });
     }
   }
 

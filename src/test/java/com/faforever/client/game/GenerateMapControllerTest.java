@@ -641,6 +641,48 @@ public class GenerateMapControllerTest extends PlatformTest {
   }
 
   @Test
+  public void testGenerateMultipleMapsShowsCompletedMapsWhenLaterRunFails() {
+    generatorPrefs.setMapCountGeneration(50);
+    instance.mapStyleCheckComboBox.getItems().setAll("STYLE_1", "STYLE_2", "STYLE_3");
+    instance.mapStyleCheckComboBox.getCheckModel().checkAll();
+
+    runOnFxThreadAndWait(() -> reinitialize(instance));
+
+    GeneratorOptions options = GeneratorOptions.builder().build();
+    MapGenerationResult firstMap = new MapGenerationResult("map1", options, Path.of("map1"), Optional.empty());
+    MapGenerationResult secondMap = new MapGenerationResult("map2", options, Path.of("map2"), Optional.empty());
+    RuntimeException exception = new RuntimeException("generator failed");
+    MapSelectionController mapSelectionController = mock(MapSelectionController.class);
+    when(uiService.loadFxml("theme/play/generate_map_selection.fxml")).thenReturn(mapSelectionController);
+    when(uiService.showInDialog(any(), any(), any())).thenReturn(mock(Dialog.class));
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(
+        Mono.just(List.of(firstMap, secondMap)), Mono.error(exception));
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(mapGeneratorService, times(2)).generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                                          isNull());
+    verify(mapSelectionController).setMapResults(List.of(firstMap, secondMap));
+    verify(notificationService).addImmediateErrorNotification(exception, "mapGenerator.generationFailed");
+    assertFalse(instance.progressLabel.isVisible());
+  }
+
+  @Test
+  public void testGenerateMultipleMapsShowsOnlyErrorWhenFirstRunFails() {
+    RuntimeException exception = new RuntimeException("generator failed");
+    when(mapGeneratorService.generateMultipleMapsWithResults(any(GeneratorOptions.class), anyInt(),
+                                                             isNull())).thenReturn(Mono.error(exception));
+
+    runOnFxThreadAndWait(() -> instance.onGenerateMap());
+
+    verify(notificationService).addImmediateErrorNotification(exception, "mapGenerator.generationFailed");
+    verify(notificationService, never()).addImmediateWarnNotification(anyString());
+    verify(uiService, never()).showInDialog(any(), any(), any());
+    assertFalse(instance.progressLabel.isVisible());
+  }
+
+  @Test
   public void testGenerateMultipleMapsWithFixedSeedGeneratesOneMap() {
     generatorPrefs.setMapCountGeneration(50);
     generatorPrefs.setFixedSeed(true);
