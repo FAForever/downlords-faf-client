@@ -46,17 +46,22 @@ import org.controlsfx.control.RangeSlider;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.context.annotation.Scope;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.security.InvalidParameterException;
 import java.text.NumberFormat;
 import java.text.ParseException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.SequencedCollection;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 @Component
 @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
@@ -413,19 +418,34 @@ public class GenerateMapController extends NodeController<Pane> {
       GeneratorOptions baseOptions = getGeneratorOptions();
 
       Long seed = baseOptions.seed() != null ? Long.parseLong(baseOptions.seed()) : null;
-      int mapCount = baseOptions.seed() != null ? 1 : mapCountSpinner.getValue();
+      boolean singleRun = baseOptions.seed() != null || baseOptions.commandLineArgs() != null;
+      int mapCount = singleRun ? 1 : mapCountSpinner.getValue();
       log.debug("Starting multiple map generation: {} maps", mapCount);
 
-      mapGeneratorService.generateMultipleMapsWithResults(baseOptions, mapCount, seed)
-                         .publishOn(fxApplicationThreadExecutor.asScheduler())
-                         .doOnTerminate(() -> progressLabel.setVisible(false))
-                         .subscribe(results -> {
-                           if (results.isEmpty()) {
-                             notificationService.addImmediateWarnNotification("game.generateMap.selection.noMaps");
-                             return;
-                           }
-                           showMapSelectionDialog(results);
-                         }, this::handleGenerationException);
+      // The generator uses the same options for all maps of a run, so only maps with equal options can share one
+      Map<GeneratorOptions, Long> mapCountByOptions = Stream.iterate(baseOptions, _ -> getGeneratorOptions())
+                                                            .limit(mapCount)
+                                                            .collect(Collectors.groupingBy(Function.identity(),
+                                                                                           Collectors.counting()));
+
+      List<MapGenerationResult> results = new ArrayList<>();
+      Flux.fromIterable(mapCountByOptions.entrySet())
+          .concatMap(entry -> mapGeneratorService.generateMultipleMapsWithResults(entry.getKey(),
+                                                                                  entry.getValue().intValue(), seed))
+          .flatMapIterable(Function.identity())
+          .publishOn(fxApplicationThreadExecutor.asScheduler())
+          .doOnTerminate(() -> progressLabel.setVisible(false))
+          .subscribe(results::add, throwable -> {
+            // Maps of the runs before the failed one are complete and can still be selected
+            showMapSelectionDialog(results);
+            handleGenerationException(throwable);
+          }, () -> {
+            if (results.isEmpty()) {
+              notificationService.addImmediateWarnNotification("game.generateMap.selection.noMaps");
+              return;
+            }
+            showMapSelectionDialog(results);
+          });
     }
   }
 
