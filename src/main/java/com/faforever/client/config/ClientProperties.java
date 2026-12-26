@@ -7,6 +7,8 @@ import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -39,12 +41,19 @@ public class ClientProperties {
   private Statping statping = new Statping();
   private String translationProjectUrl;
   private String clientConfigUrl;
+  /**
+   * Addresses tried in order when the client config can't be read from {@link #clientConfigUrl}, for players whose
+   * network doesn't reach the main one.
+   */
+  private List<String> clientConfigFallbackUrls = new ArrayList<>();
   private boolean useRemotePreferences;
   private Duration clientConfigConnectTimeout = Duration.ofSeconds(30);
+  private Duration clientConfigReadTimeout = Duration.ofSeconds(30);
   private String userAgent;
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
+  private ServerRegion region = ServerRegion.DEFAULT;
 
   @Data
   public static class News {
@@ -177,6 +186,64 @@ public class ClientProperties {
     if (oauth != null) {
       this.oauth.setBaseUrl(oauth.getUrl());
     }
+
+    applyRegion();
+  }
+
+  /**
+   * Takes that way to FAF's services from now on: moves every address to it.
+   */
+  public void setRegion(ServerRegion region) {
+    this.region = region;
+    applyRegion();
+  }
+
+  /**
+   * The address as the selected region reaches it. The API and the user service hand out the region's addresses
+   * themselves; this is for the others: our own ones, the client config, and what the lobby and the database name.
+   */
+  public String inRegion(String address) {
+    return region.localize(address);
+  }
+
+  /** {@link #inRegion(String)} for a URL. */
+  public URL inRegion(URL url) {
+    if (url == null) {
+      return null;
+    }
+    try {
+      return new URL(inRegion(url.toExternalForm()));
+    } catch (MalformedURLException e) {
+      return url;
+    }
+  }
+
+  private List<String> inRegion(List<String> addresses) {
+    return addresses.stream().map(address -> inRegion(address)).toList();
+  }
+
+  private void applyRegion() {
+    user.setBaseUrl(inRegion(user.getBaseUrl()));
+    api.setBaseUrl(inRegion(api.getBaseUrl()));
+    oauth.setBaseUrl(inRegion(oauth.getBaseUrl()));
+    irc.setHost(inRegion(irc.getHost()));
+    vault.setBaseUrl(inRegion(vault.getBaseUrl()));
+    vault.setMapRulesUrl(inRegion(vault.getMapRulesUrl()));
+    vault.setModRulesUrl(inRegion(vault.getModRulesUrl()));
+    vault.setMapValidationUrl(inRegion(vault.getMapValidationUrl()));
+    vault.setMapDownloadUrlFormat(inRegion(vault.getMapDownloadUrlFormat()));
+    vault.setMapPreviewUrlFormat(inRegion(vault.getMapPreviewUrlFormat()));
+    vault.setReplayDownloadUrlFormat(inRegion(vault.getReplayDownloadUrlFormat()));
+    forgedAlliance.setExeUrl(inRegion(forgedAlliance.getExeUrl()));
+    website.setBaseUrl(inRegion(website.getBaseUrl()));
+    website.setReportUrl(inRegion(website.getReportUrl()));
+    website.setNewsHubUrl(inRegion(website.getNewsHubUrl()));
+    unitDatabase.setEtfreemanUrl(inRegion(unitDatabase.getEtfreemanUrl()));
+    iceAdapter.setDownloadUrlFormats(inRegion(iceAdapter.getDownloadUrlFormats()));
+    juiceIceAdapter.setWindowsDownloadUrlFormats(inRegion(juiceIceAdapter.getWindowsDownloadUrlFormats()));
+    juiceIceAdapter.setLinuxDownloadUrlFormats(inRegion(juiceIceAdapter.getLinuxDownloadUrlFormats()));
+    links.replaceAll((name, url) -> inRegion(url));
+    helpLinks.replaceAll((name, url) -> inRegion(url));
   }
 
   @Data

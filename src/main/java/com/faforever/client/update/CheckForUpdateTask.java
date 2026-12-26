@@ -1,5 +1,6 @@
 package com.faforever.client.update;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsMac;
@@ -26,13 +27,16 @@ public class CheckForUpdateTask extends CompletableTask<UpdateInfo> {
   private final PreferencesService preferencesService;
   private final FileSizeReader fileSizeReader;
   private final OperatingSystem operatingSystem;
+  private final ClientProperties clientProperties;
 
-  public CheckForUpdateTask(I18n i18n, PreferencesService preferencesService, FileSizeReader fileSizeReader, OperatingSystem operatingSystem) {
+  public CheckForUpdateTask(I18n i18n, PreferencesService preferencesService, FileSizeReader fileSizeReader,
+                            OperatingSystem operatingSystem, ClientProperties clientProperties) {
     super(Priority.LOW);
     this.i18n = i18n;
     this.preferencesService = preferencesService;
     this.fileSizeReader  = fileSizeReader;
     this.operatingSystem = operatingSystem;
+    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -56,7 +60,7 @@ public class CheckForUpdateTask extends CompletableTask<UpdateInfo> {
         return null;
       }
 
-      int fileSize = fileSizeReader.getFileSize(downloadUrl).join();
+      int fileSize = fileSizeReader.getFileSize(clientProperties.inRegion(downloadUrl)).join();
 
       return new UpdateInfo(
           version,

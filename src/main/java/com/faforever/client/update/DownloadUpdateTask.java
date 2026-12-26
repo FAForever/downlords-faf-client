@@ -1,5 +1,6 @@
 package com.faforever.client.update;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.CompletableTask;
@@ -26,21 +27,23 @@ public class DownloadUpdateTask extends CompletableTask<Path> {
 
   private final I18n i18n;
   private final DataPrefs dataPrefs;
+  private final ClientProperties clientProperties;
 
   private UpdateInfo updateInfo;
 
   @Autowired
-  public DownloadUpdateTask(I18n i18n, DataPrefs dataPrefs) {
+  public DownloadUpdateTask(I18n i18n, DataPrefs dataPrefs, ClientProperties clientProperties) {
     super(Priority.MEDIUM);
 
     this.i18n = i18n;
     this.dataPrefs = dataPrefs;
+    this.clientProperties = clientProperties;
   }
 
   @Override
   protected Path call() throws Exception {
     updateTitle(i18n.get("clientUpdateDownloadTask.title"));
-    URL url = updateInfo.url();
+    URL url = clientProperties.inRegion(updateInfo.url());
 
     Path updateDirectory = dataPrefs.getCacheDirectory().resolve("update");
     Path targetFile = updateDirectory.resolve(updateInfo.fileName());
