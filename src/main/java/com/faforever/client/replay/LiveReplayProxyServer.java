@@ -1,6 +1,5 @@
 package com.faforever.client.replay;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.remote.HmacAccess;
 import io.netty.resolver.DefaultAddressResolverGroup;
 import lombok.RequiredArgsConstructor;
@@ -23,7 +22,6 @@ public class LiveReplayProxyServer {
 
   @Qualifier("userWebClient")
   private final ObjectFactory<WebClient> userWebClientFactory;
-  private final ClientProperties clientProperties;
 
   private DisposableServer tcpServer;
 
@@ -43,7 +41,6 @@ public class LiveReplayProxyServer {
                                                                             .retrieve()
                                                                             .bodyToMono(HmacAccess.class)
                                                                             .map(HmacAccess::accessUrl)
-                                                                            .map(clientProperties::inRegion)
                                                                             .flatMapMany(
                                                                                 url -> HttpClient.newConnection()
                                                                                                  .doOnConnect(

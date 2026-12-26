@@ -2,7 +2,6 @@ package com.faforever.client.replay;
 
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
-import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.task.CompletableTask;
 import com.faforever.commons.io.ByteCopier;
@@ -16,8 +15,8 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -51,7 +50,8 @@ public class ReplayDownloadTask extends CompletableTask<Path> {
 
     log.info("Downloading replay `{}` from `{}`", replayId, replayUrl);
 
-    URLConnection urlConnection = RegionalConnection.open(new URL(replayUrl), clientProperties);
+    HttpURLConnection urlConnection = (HttpURLConnection) new URL(replayUrl).openConnection();
+    urlConnection.setInstanceFollowRedirects(true);
     int bytesToRead = urlConnection.getContentLength();
 
     Path tempSupComReplayFile = dataPrefs.getCacheDirectory().resolve(TEMP_FAF_REPLAY_FILE_NAME);

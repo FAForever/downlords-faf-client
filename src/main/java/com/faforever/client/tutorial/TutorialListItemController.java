@@ -1,6 +1,5 @@
 package com.faforever.client.tutorial;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.api.Tutorial;
 import com.faforever.client.fx.NodeController;
 import com.faforever.client.map.MapService;
@@ -30,11 +29,9 @@ public class TutorialListItemController extends NodeController<Node> {
   public Label ordinalLabel;
   private Tutorial tutorial;
   private final MapService mapService;
-  private final ClientProperties clientProperties;
 
-  public TutorialListItemController(MapService mapService, ClientProperties clientProperties) {
+  public TutorialListItemController(MapService mapService) {
     this.mapService = mapService;
-    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -55,7 +52,7 @@ public class TutorialListItemController extends NodeController<Node> {
 
   private Image getImage(Tutorial tutorial) {
     if (!Strings.isNullOrEmpty(tutorial.imageUrl())) {
-      return new Image(clientProperties.inRegion(tutorial.imageUrl()));
+      return new Image(tutorial.imageUrl());
     }
     return tutorial.mapVersion() != null ? mapService.loadPreview(tutorial.mapVersion(), PreviewSize.SMALL) : null;
   }

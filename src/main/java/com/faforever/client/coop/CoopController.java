@@ -336,8 +336,7 @@ public class CoopController extends NodeController<Node> {
   }
 
   public void onWikiButtonClicked() {
-    platformService.showDocument(
-        clientProperties.inRegion("https://wiki.faforever.com/en/Development/Missions/Mission-Scripting"));
+    platformService.showDocument(clientProperties.getHelpLinks().get("missionScripting"));
   }
 
   public void onDiscordHyperLinkClicked() {

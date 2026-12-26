@@ -1,8 +1,6 @@
 package com.faforever.client.map;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
-import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.task.CompletableTask;
 import com.faforever.commons.io.Unzipper;
@@ -25,18 +23,16 @@ public class DownloadMapTask extends CompletableTask<Void> {
 
   private final I18n i18n;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
-  private final ClientProperties clientProperties;
 
   private URL mapUrl;
   private String folderName;
 
   @Autowired
-  public DownloadMapTask(I18n i18n, ForgedAlliancePrefs forgedAlliancePrefs, ClientProperties clientProperties) {
+  public DownloadMapTask(I18n i18n, ForgedAlliancePrefs forgedAlliancePrefs) {
     super(Priority.HIGH);
 
     this.forgedAlliancePrefs = forgedAlliancePrefs;
     this.i18n = i18n;
-    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -47,7 +43,7 @@ public class DownloadMapTask extends CompletableTask<Void> {
     updateTitle(i18n.get("mapDownloadTask.title", folderName));
     log.info("Downloading map `{}` from `{}`", folderName, mapUrl);
 
-    URLConnection urlConnection = RegionalConnection.open(mapUrl, clientProperties);
+    URLConnection urlConnection = mapUrl.openConnection();
     int bytesToRead = urlConnection.getContentLength();
 
     Path targetDirectory = forgedAlliancePrefs.getMapsDirectory();

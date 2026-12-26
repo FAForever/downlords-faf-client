@@ -2,6 +2,7 @@ package com.faforever.client.fx.contextmenu;
 
 import com.faforever.client.avatar.Avatar;
 import com.faforever.client.avatar.AvatarService;
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
 import com.faforever.client.fx.JavaFxUtil;
@@ -30,6 +31,7 @@ public class AvatarPickerCustomMenuItemController extends AbstractCustomMenuItem
   private final AvatarService avatarService;
   private final I18n i18n;
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
+  private final ClientProperties clientProperties;
 
   private final SimpleInvalidationListener selectedItemPropertyListener = this::setAvatar;
 
@@ -67,8 +69,9 @@ public class AvatarPickerCustomMenuItemController extends AbstractCustomMenuItem
       Avatar currentAvatar = object.getAvatar();
       avatarComboBox.getItems().setAll(items);
       avatarComboBox.getSelectionModel().select(items.stream()
-          // matching via id is not possible, as the server does not provide the avatar id
-          .filter(avatarBean -> Objects.equals(avatarBean.url(), currentAvatar.url()))
+          // matching via id is not possible, as the server does not provide the avatar id. It names the usual address,
+          // the API the one of our region
+          .filter(avatarBean -> Objects.equals(avatarBean.url(), clientProperties.inRegion(currentAvatar.url())))
           .findFirst()
           .orElse(null));
 

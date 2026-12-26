@@ -9,6 +9,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import java.util.List;
 
@@ -41,5 +42,19 @@ public class CachingServiceTest extends ServiceTest {
     loggedIn.set(false);
 
     verify(cache).clear();
+  }
+
+  @Test
+  public void testIsCreatedWithTheApplication() {
+    when(loginService.loggedInProperty()).thenReturn(loggedIn);
+
+    try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+      context.registerBean(LoginService.class, () -> loginService);
+      context.registerBean(CacheManager.class, () -> cacheManager);
+      context.register(CachingService.class);
+      context.refresh();
+    }
+
+    verify(loginService).loggedInProperty();
   }
 }

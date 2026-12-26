@@ -5,7 +5,6 @@ import com.faforever.client.fa.ForgedAllianceLaunchService;
 import com.faforever.client.fx.PlatformService;
 import com.faforever.client.game.error.GameUpdateException;
 import com.faforever.client.i18n.I18n;
-import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
@@ -117,7 +116,7 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
     try {
       String fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
       log.debug("Downloading `{}` to `{}`", fafExeUrl, exePath);
-      URLConnection urlConnection = RegionalConnection.open(new URL(fafExeUrl), clientProperties);
+      URLConnection urlConnection = new URL(fafExeUrl).openConnection();
       try (InputStream inputStream = urlConnection.getInputStream();
            OutputStream outputStream = Files.newOutputStream(exePath)) {
         ByteCopier.from(inputStream)

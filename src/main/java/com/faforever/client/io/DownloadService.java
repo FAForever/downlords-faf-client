@@ -1,6 +1,5 @@
 package com.faforever.client.io;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.task.ResourceLocks;
 import com.faforever.commons.io.ByteCopier;
 import com.faforever.commons.io.ByteCountListener;
@@ -30,8 +29,6 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class DownloadService {
 
-  private final ClientProperties clientProperties;
-
   /*
    * Download a file from a URL using a temporary path and copy it to targetFile if it downloaded and the checksum
    * matched.
@@ -40,10 +37,10 @@ public class DownloadService {
     Path tempFile = Files.createTempFile(targetFile.getParent(), "download", null);
 
 
-    URLConnection urlConnection = RegionalConnection.open(url, clientProperties, connection ->
-        requestProperties.forEach(connection::setRequestProperty));
+    URLConnection urlConnection = url.openConnection();
+    requestProperties.forEach(urlConnection::setRequestProperty);
 
-    log.info("Downloading file from `{}` to `{}`", urlConnection.getURL(), tempFile);
+    log.info("Downloading file from `{}` to `{}`", url, tempFile);
 
     ResourceLocks.acquireDownloadLock();
     MessageDigest messageDigest = MessageDigest.getInstance("MD5");

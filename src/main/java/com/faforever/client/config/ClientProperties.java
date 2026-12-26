@@ -8,7 +8,6 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.net.MalformedURLException;
-import java.net.URI;
 import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -200,7 +199,8 @@ public class ClientProperties {
   }
 
   /**
-   * An address FAF's services gave, as the selected region reaches it. They name the usual addresses to every player.
+   * The address as the selected region reaches it. The API and the user service hand out the region's addresses
+   * themselves; this is for the others: our own ones, the client config, and what the lobby and the database name.
    */
   public String inRegion(String address) {
     return region.localize(address);
@@ -208,11 +208,18 @@ public class ClientProperties {
 
   /** {@link #inRegion(String)} for a URL. */
   public URL inRegion(URL url) {
-    try {
-      return URI.create(inRegion(url.toExternalForm())).toURL();
-    } catch (IllegalArgumentException | MalformedURLException e) {
-      return url; // an address that is no URI is none of FAF's
+    if (url == null) {
+      return null;
     }
+    try {
+      return new URL(inRegion(url.toExternalForm()));
+    } catch (MalformedURLException e) {
+      return url;
+    }
+  }
+
+  private List<String> inRegion(List<String> addresses) {
+    return addresses.stream().map(address -> inRegion(address)).toList();
   }
 
   private void applyRegion() {
@@ -232,6 +239,9 @@ public class ClientProperties {
     website.setReportUrl(inRegion(website.getReportUrl()));
     website.setNewsHubUrl(inRegion(website.getNewsHubUrl()));
     unitDatabase.setEtfreemanUrl(inRegion(unitDatabase.getEtfreemanUrl()));
+    iceAdapter.setDownloadUrlFormats(inRegion(iceAdapter.getDownloadUrlFormats()));
+    juiceIceAdapter.setWindowsDownloadUrlFormats(inRegion(juiceIceAdapter.getWindowsDownloadUrlFormats()));
+    juiceIceAdapter.setLinuxDownloadUrlFormats(inRegion(juiceIceAdapter.getLinuxDownloadUrlFormats()));
     links.replaceAll((name, url) -> inRegion(url));
     helpLinks.replaceAll((name, url) -> inRegion(url));
   }

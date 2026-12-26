@@ -2,7 +2,6 @@ package com.faforever.client.fa.relay.ice;
 
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
-import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.task.CompletableTask;
 import com.faforever.commons.io.ByteCopier;
 import com.google.common.annotations.VisibleForTesting;
@@ -103,10 +102,9 @@ public class DownloadIceAdapterTask extends CompletableTask<Void> {
 
   private void downloadTo(URL url) throws IOException {
     log.info("Downloading ICE adapter from `{}`", url);
-    URLConnection urlConnection = RegionalConnection.open(url, clientProperties, connection -> {
-      connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      connection.setReadTimeout(READ_TIMEOUT_MS);
-    });
+    URLConnection urlConnection = url.openConnection();
+    urlConnection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    urlConnection.setReadTimeout(READ_TIMEOUT_MS);
     Path tempFile = Files.createTempFile(targetFile.getParent(), "ice-adapter", null);
 
     try (

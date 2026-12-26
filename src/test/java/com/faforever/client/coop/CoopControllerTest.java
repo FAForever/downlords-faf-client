@@ -1,9 +1,11 @@
 package com.faforever.client.coop;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.api.CoopMission;
 import com.faforever.client.domain.api.CoopScenario;
 import com.faforever.client.featuredmod.FeaturedModService;
 import com.faforever.client.fx.ImageViewHelper;
+import com.faforever.client.fx.PlatformService;
 import com.faforever.client.fx.WebViewConfigurer;
 import com.faforever.client.game.GameRunner;
 import com.faforever.client.game.GameService;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.testfx.util.WaitForAsyncUtils;
 import reactor.core.publisher.Flux;
 
@@ -62,6 +65,10 @@ public class CoopControllerTest extends PlatformTest {
   private TimeService timeService;
   @Mock
   private GameRunner gameRunner;
+  @Mock
+  private PlatformService platformService;
+  @Spy
+  private ClientProperties clientProperties;
 
   @InjectMocks
   private CoopController instance;
@@ -87,6 +94,15 @@ public class CoopControllerTest extends PlatformTest {
     });
 
     verify(webViewConfigurer).configureWebView(instance.descriptionWebView);
+  }
+
+  @Test
+  public void onWikiButtonClicked() {
+    clientProperties.getHelpLinks().put("missionScripting", "https://wiki.example.com/missions");
+
+    instance.onWikiButtonClicked();
+
+    verify(platformService).showDocument("https://wiki.example.com/missions");
   }
 
   @Test

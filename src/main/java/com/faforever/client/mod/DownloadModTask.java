@@ -1,8 +1,6 @@
 package com.faforever.client.mod;
 
-import com.faforever.client.config.ClientProperties;
 import com.faforever.client.i18n.I18n;
-import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.task.CompletableTask;
@@ -38,19 +36,16 @@ public class DownloadModTask extends CompletableTask<Void> {
   private final I18n i18n;
   private final DataPrefs dataPrefs;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
-  private final ClientProperties clientProperties;
 
   private URL url;
 
   @Autowired
-  public DownloadModTask(I18n i18n, DataPrefs dataPrefs, ForgedAlliancePrefs forgedAlliancePrefs,
-                         ClientProperties clientProperties) {
+  public DownloadModTask(I18n i18n, DataPrefs dataPrefs, ForgedAlliancePrefs forgedAlliancePrefs) {
     super(HIGH);
 
     this.i18n = i18n;
     this.dataPrefs = dataPrefs;
     this.forgedAlliancePrefs = forgedAlliancePrefs;
-    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -64,7 +59,7 @@ public class DownloadModTask extends CompletableTask<Void> {
 
     Files.createDirectories(tempFile.getParent());
 
-    URLConnection urlConnection = RegionalConnection.open(url, clientProperties);
+    URLConnection urlConnection = url.openConnection();
     int contentLength = urlConnection.getContentLength();
 
     ResourceLocks.acquireDownloadLock();
