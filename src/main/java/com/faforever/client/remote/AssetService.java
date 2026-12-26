@@ -61,7 +61,7 @@ public class AssetService {
         return new Image(cachePath.toUri().toURL().toExternalForm(), width, height, true, true, true);
       }
 
-      String address = clientProperties.onSelectedContent(urlString);
+      String address = clientProperties.inRegion(urlString);
       log.debug("Fetching image from {}", address);
       Image image = new Image(address, width, height, true, true, true);
       JavaFxUtil.persistImage(image, cachePath, filename.substring(filename.lastIndexOf('.') + 1));

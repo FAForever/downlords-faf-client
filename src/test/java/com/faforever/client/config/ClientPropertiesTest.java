@@ -1,9 +1,14 @@
 package com.faforever.client.config;
 
+import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
+import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.net.URL;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -14,133 +19,95 @@ public class ClientPropertiesTest {
   @BeforeEach
   public void setUp() {
     instance = new ClientProperties();
-    instance.getVault().setBaseUrl("https://content.example.com");
-    instance.getVault().setMapDownloadUrlFormat("https://content.example.com/maps/%s.zip");
-    instance.getVault().setMapPreviewUrlFormat("https://content.example.com/maps/previews/%s/%s.png");
-    instance.getVault().setReplayDownloadUrlFormat("https://replay.example.com/%s");
-    instance.getVault().setMapRulesUrl("https://wiki.example.com/rules");
-    instance.getForgedAlliance().setExeUrl("https://content.example.com/faf/ForgedAlliance.exe");
-    instance.getWebsite().setBaseUrl("https://www.example.com");
-    instance.getWebsite().setReportUrl("https://www.example.com/account/report");
-    instance.getWebsite().setNewsHubUrl("https://www.example.com/newshub");
-    instance.getLinks().put("linksRules", "https://www.example.com/rules");
-    instance.getLinks().put("wiki", "https://wiki.example.com/");
+    instance.getVault().setBaseUrl("https://content.faforever.com");
+    instance.getVault().setMapDownloadUrlFormat("https://content.faforever.com/maps/%s.zip");
+    instance.getVault().setMapPreviewUrlFormat("https://content.faforever.com/maps/previews/%s/%s.png");
+    instance.getVault().setReplayDownloadUrlFormat("https://replay.faforever.com/%s");
+    instance.getForgedAlliance().setExeUrl("https://content.faforever.com/faf/ForgedAlliance.exe");
+    instance.getWebsite().setBaseUrl("https://www.faforever.com");
+    instance.getWebsite().setNewsHubUrl("https://www.faforever.com/newshub");
+    instance.getLinks().put("linksRules", "https://www.faforever.com/rules");
+    instance.getLinks().put("twitch", "https://twitch.tv/faflive");
   }
 
   @Test
-  public void testContentEndpointMovesEveryAddressBuiltOnIt() {
-    ServerEndpoints endpoints = endpoints();
-    endpoints.setContent(urlEndpoint("https://content.region.example.com/"));
+  public void testRegionMovesEveryAddressAndBack() {
+    instance.updateFromEndpoint(endpoint("faforever.com"));
 
-    instance.updateFromEndpoint(endpoints);
+    instance.setRegion(ServerRegion.RUSSIA);
+    assertAddresses("ru.faforever.com", "ru.faforever.com");
 
-    assertEquals("https://content.region.example.com", instance.getVault().getBaseUrl());
-    assertEquals("https://content.region.example.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
-    assertEquals("https://content.region.example.com/maps/previews/%s/%s.png",
+    instance.setRegion(ServerRegion.DEFAULT);
+    assertAddresses("faforever.com", "faforever.com");
+  }
+
+  @Test
+  public void testServerSelectedLaterIsReachedTheSameWay() {
+    instance.setRegion(ServerRegion.RUSSIA);
+    assertEquals("https://content.ru.faforever.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
+
+    instance.updateFromEndpoint(endpoint("faforever.com"));
+    assertAddresses("ru.faforever.com", "ru.faforever.com");
+
+    instance.updateFromEndpoint(endpoint("faforever.xyz"));
+    assertAddresses("ru.faforever.xyz", "ru.faforever.com");
+  }
+
+  @Test
+  public void testUrlsFafGaveAreOpenedInTheRegion() throws Exception {
+    URL map = URI.create("https://content.faforever.com/maps/a.v0001.zip").toURL();
+    URL file = URI.create("file:/C:/maps/a.zip").toURL();
+    URL noUri = new URL("https://example.org/a map.zip");
+    instance.setRegion(ServerRegion.RUSSIA);
+
+    assertEquals("https://content.ru.faforever.com/maps/a.v0001.zip", instance.inRegion(map).toExternalForm());
+    assertEquals(file, instance.inRegion(file));
+    assertEquals(noUri, instance.inRegion(noUri));
+  }
+
+  @Test
+  public void testRegionLeavesALocalServerAlone() {
+    ServerEndpoints local = new ServerEndpoints();
+    local.setName("Local server");
+    local.setApi(new UrlEndpoint());
+    local.getApi().setUrl("http://localhost:8010");
+    instance.setRegion(ServerRegion.RUSSIA);
+
+    instance.updateFromEndpoint(local);
+
+    assertEquals("http://localhost:8010", instance.getApi().getBaseUrl());
+  }
+
+  private void assertAddresses(String serverDomain, String shippedDomain) {
+    assertEquals("https://api." + serverDomain, instance.getApi().getBaseUrl());
+    assertEquals("https://user." + serverDomain, instance.getUser().getBaseUrl());
+    assertEquals("https://hydra." + serverDomain, instance.getOauth().getBaseUrl());
+    assertEquals("chat." + serverDomain, instance.getIrc().getHost());
+    assertEquals("https://content." + shippedDomain, instance.getVault().getBaseUrl());
+    assertEquals("https://content." + shippedDomain + "/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
+    assertEquals("https://content." + shippedDomain + "/maps/previews/%s/%s.png",
                  instance.getVault().getMapPreviewUrlFormat());
-    assertEquals("https://content.region.example.com/faf/ForgedAlliance.exe", instance.getForgedAlliance().getExeUrl());
-    assertEquals("https://wiki.example.com/rules", instance.getVault().getMapRulesUrl());
+    assertEquals("https://replay." + shippedDomain + "/%s", instance.getVault().getReplayDownloadUrlFormat());
+    assertEquals("https://content." + shippedDomain + "/faf/ForgedAlliance.exe",
+                 instance.getForgedAlliance().getExeUrl());
+    assertEquals("https://www." + shippedDomain, instance.getWebsite().getBaseUrl());
+    assertEquals("https://www." + shippedDomain + "/newshub", instance.getWebsite().getNewsHubUrl());
+    assertEquals("https://www." + shippedDomain + "/rules", instance.getLinks().get("linksRules"));
+    assertEquals("https://twitch.tv/faflive", instance.getLinks().get("twitch"));
   }
 
-  @Test
-  public void testReplayEndpointSetsTheDownloadFormat() {
-    ServerEndpoints endpoints = endpoints();
-    endpoints.setReplay(urlEndpoint("https://replay.region.example.com"));
-
-    instance.updateFromEndpoint(endpoints);
-
-    assertEquals("https://replay.region.example.com/%s", instance.getVault().getReplayDownloadUrlFormat());
-  }
-
-  @Test
-  public void testWebsiteEndpointMovesItsLinksAndLeavesTheOthers() {
-    ServerEndpoints endpoints = endpoints();
-    endpoints.setWebsite(urlEndpoint("https://www.region.example.com"));
-
-    instance.updateFromEndpoint(endpoints);
-
-    assertEquals("https://www.region.example.com", instance.getWebsite().getBaseUrl());
-    assertEquals("https://www.region.example.com/account/report", instance.getWebsite().getReportUrl());
-    assertEquals("https://www.region.example.com/newshub", instance.getWebsite().getNewsHubUrl());
-    assertEquals("https://www.region.example.com/rules", instance.getLinks().get("linksRules"));
-    assertEquals("https://wiki.example.com/", instance.getLinks().get("wiki"));
-  }
-
-  @Test
-  public void testAnAddressTheLobbyNamedIsFetchedFromTheSelectedContentAddress() {
-    String avatar = "https://content.example.com/faf/avatars/a.png";
-    String elsewhere = "https://images.example.org/a.png";
-    assertEquals(avatar, instance.onSelectedContent(avatar));
-
-    ServerEndpoints region = endpoints();
-    region.setContent(urlEndpoint("https://content.region.example.com"));
-    instance.updateFromEndpoint(region);
-
-    assertEquals("https://content.region.example.com/faf/avatars/a.png", instance.onSelectedContent(avatar));
-    assertEquals(elsewhere, instance.onSelectedContent(elsewhere));
-
-    ServerEndpoints main = endpoints();
-    main.setContent(urlEndpoint("https://content.example.com"));
-    instance.updateFromEndpoint(main);
-
-    assertEquals(avatar, instance.onSelectedContent(avatar));
-  }
-
-  @Test
-  public void testSwitchingBetweenEndpointsKeepsFollowingTheSelection() {
-    ServerEndpoints region = endpoints();
-    region.setContent(urlEndpoint("https://content.region.example.com"));
-    ServerEndpoints main = endpoints();
-    main.setContent(urlEndpoint("https://content.example.com"));
-
-    instance.updateFromEndpoint(region);
-    instance.updateFromEndpoint(main);
-
-    assertEquals("https://content.example.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
-  }
-
-  @Test
-  public void testEndpointWithoutTheNewAddressesBringsTheShippedOnesBack() {
-    ServerEndpoints region = endpoints();
-    region.setContent(urlEndpoint("https://content.region.example.com"));
-    region.setReplay(urlEndpoint("https://replay.region.example.com"));
-    region.setWebsite(urlEndpoint("https://www.region.example.com"));
-
-    instance.updateFromEndpoint(region);
-    instance.updateFromEndpoint(endpoints());
-
-    assertEquals("https://content.example.com", instance.getVault().getBaseUrl());
-    assertEquals("https://content.example.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
-    assertEquals("https://content.example.com/maps/previews/%s/%s.png", instance.getVault().getMapPreviewUrlFormat());
-    assertEquals("https://content.example.com/faf/ForgedAlliance.exe", instance.getForgedAlliance().getExeUrl());
-    assertEquals("https://replay.example.com/%s", instance.getVault().getReplayDownloadUrlFormat());
-    assertEquals("https://www.example.com", instance.getWebsite().getBaseUrl());
-    assertEquals("https://www.example.com/account/report", instance.getWebsite().getReportUrl());
-    assertEquals("https://www.example.com/newshub", instance.getWebsite().getNewsHubUrl());
-    assertEquals("https://www.example.com/rules", instance.getLinks().get("linksRules"));
-    assertEquals("https://content.example.com/a.png", instance.onSelectedContent("https://content.example.com/a.png"));
-  }
-
-  @Test
-  public void testEndpointWithoutTheNewAddressesChangesNothing() {
-    instance.updateFromEndpoint(endpoints());
-
-    assertEquals("https://content.example.com", instance.getVault().getBaseUrl());
-    assertEquals("https://content.example.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
-    assertEquals("https://replay.example.com/%s", instance.getVault().getReplayDownloadUrlFormat());
-    assertEquals("https://www.example.com", instance.getWebsite().getBaseUrl());
-    assertEquals("https://www.example.com/rules", instance.getLinks().get("linksRules"));
-  }
-
-  private static ServerEndpoints endpoints() {
+  private static ServerEndpoints endpoint(String domain) {
     ServerEndpoints endpoints = new ServerEndpoints();
-    endpoints.setName("Region");
+    endpoints.setName("Server");
+    endpoints.setApi(new UrlEndpoint());
+    endpoints.getApi().setUrl("https://api." + domain);
+    endpoints.setUser(new UrlEndpoint());
+    endpoints.getUser().setUrl("https://user." + domain);
+    endpoints.setOauth(new OAuthEndpoint());
+    endpoints.getOauth().setUrl("https://hydra." + domain);
+    endpoints.setChat(new SocketEndpoint());
+    endpoints.getChat().setHost("chat." + domain);
+    endpoints.getChat().setPort(443);
     return endpoints;
-  }
-
-  private static UrlEndpoint urlEndpoint(String url) {
-    UrlEndpoint endpoint = new UrlEndpoint();
-    endpoint.setUrl(url);
-    return endpoint;
   }
 }

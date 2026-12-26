@@ -23,8 +23,8 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -130,7 +130,8 @@ public class PreferencesService implements InitializingBean {
       return clientConfiguration;
     }
 
-    List<String> urls = new ArrayList<>();
+    Set<String> urls = new LinkedHashSet<>();
+    urls.add(clientProperties.inRegion(clientProperties.getClientConfigUrl()));
     urls.add(clientProperties.getClientConfigUrl());
     urls.addAll(clientProperties.getClientConfigFallbackUrls());
 

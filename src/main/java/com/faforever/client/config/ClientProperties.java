@@ -4,12 +4,12 @@ import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
-import lombok.AccessLevel;
 import lombok.Data;
-import lombok.Getter;
-import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,10 +54,7 @@ public class ClientProperties {
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
-  /** The addresses the client ships with, for the endpoints that don't name their own. */
-  @Getter(AccessLevel.NONE)
-  @Setter(AccessLevel.NONE)
-  private ShippedAddresses shipped;
+  private ServerRegion region = ServerRegion.DEFAULT;
 
   @Data
   public static class News {
@@ -168,26 +165,7 @@ public class ClientProperties {
     private String baseUrl;
   }
 
-  private record ShippedAddresses(
-      String contentBaseUrl,
-      String mapDownloadUrlFormat,
-      String mapPreviewUrlFormat,
-      String exeUrl,
-      String replayDownloadUrlFormat,
-      String websiteBaseUrl,
-      String reportUrl,
-      String newsHubUrl,
-      Map<String, String> links
-  ) {}
-
   public void updateFromEndpoint(ServerEndpoints serverEndpoints) {
-    if (shipped == null) {
-      shipped = new ShippedAddresses(vault.getBaseUrl(), vault.getMapDownloadUrlFormat(),
-                                     vault.getMapPreviewUrlFormat(), forgedAlliance.getExeUrl(),
-                                     vault.getReplayDownloadUrlFormat(), website.getBaseUrl(), website.getReportUrl(),
-                                     website.getNewsHubUrl(), new HashMap<>(links));
-    }
-
     UrlEndpoint user = serverEndpoints.getUser();
     if (user != null) {
       this.user.setBaseUrl(user.getUrl());
@@ -210,50 +188,52 @@ public class ClientProperties {
       this.oauth.setBaseUrl(oauth.getUrl());
     }
 
-    // An endpoint without one of these three uses the shipped addresses, also after one that had it was selected.
-    UrlEndpoint content = serverEndpoints.getContent();
-    String contentBaseUrl = content != null ? withoutTrailingSlash(content.getUrl()) : shipped.contentBaseUrl();
-    this.vault.setBaseUrl(contentBaseUrl);
-    this.vault.setMapDownloadUrlFormat(
-        rebase(shipped.mapDownloadUrlFormat(), shipped.contentBaseUrl(), contentBaseUrl));
-    this.vault.setMapPreviewUrlFormat(rebase(shipped.mapPreviewUrlFormat(), shipped.contentBaseUrl(), contentBaseUrl));
-    this.forgedAlliance.setExeUrl(rebase(shipped.exeUrl(), shipped.contentBaseUrl(), contentBaseUrl));
-
-    UrlEndpoint replay = serverEndpoints.getReplay();
-    this.vault.setReplayDownloadUrlFormat(
-        replay != null ? withoutTrailingSlash(replay.getUrl()) + "/%s" : shipped.replayDownloadUrlFormat());
-
-    UrlEndpoint website = serverEndpoints.getWebsite();
-    String websiteBaseUrl = website != null ? withoutTrailingSlash(website.getUrl()) : shipped.websiteBaseUrl();
-    this.website.setBaseUrl(websiteBaseUrl);
-    this.website.setReportUrl(rebase(shipped.reportUrl(), shipped.websiteBaseUrl(), websiteBaseUrl));
-    this.website.setNewsHubUrl(rebase(shipped.newsHubUrl(), shipped.websiteBaseUrl(), websiteBaseUrl));
-    this.links.replaceAll((name, url) -> rebase(shipped.links().getOrDefault(name, url), shipped.websiteBaseUrl(),
-                                                websiteBaseUrl));
+    applyRegion();
   }
 
   /**
-   * An address the lobby or the API named, on the content address of the selected endpoint. Those name the content
-   * address the client was shipped with (a player's avatar, for one), whichever endpoint the player selected; any
-   * other address is returned as it is.
+   * Takes that way to FAF's services from now on: moves every address to it.
    */
-  public String onSelectedContent(String url) {
-    return shipped == null ? url : rebase(url, shipped.contentBaseUrl(), vault.getBaseUrl());
+  public void setRegion(ServerRegion region) {
+    this.region = region;
+    applyRegion();
   }
 
   /**
-   * Moves an address that starts with {@code previousBaseUrl} to {@code baseUrl}; any other address is returned as it
-   * is.
+   * An address FAF's services gave, as the selected region reaches it. They name the usual addresses to every player.
    */
-  private static String rebase(String url, String previousBaseUrl, String baseUrl) {
-    if (url == null || previousBaseUrl == null || previousBaseUrl.isEmpty() || !url.startsWith(previousBaseUrl)) {
-      return url;
+  public String inRegion(String address) {
+    return region.localize(address);
+  }
+
+  /** {@link #inRegion(String)} for a URL. */
+  public URL inRegion(URL url) {
+    try {
+      return URI.create(inRegion(url.toExternalForm())).toURL();
+    } catch (IllegalArgumentException | MalformedURLException e) {
+      return url; // an address that is no URI is none of FAF's
     }
-    return baseUrl + url.substring(previousBaseUrl.length());
   }
 
-  private static String withoutTrailingSlash(String url) {
-    return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+  private void applyRegion() {
+    user.setBaseUrl(inRegion(user.getBaseUrl()));
+    api.setBaseUrl(inRegion(api.getBaseUrl()));
+    oauth.setBaseUrl(inRegion(oauth.getBaseUrl()));
+    irc.setHost(inRegion(irc.getHost()));
+    vault.setBaseUrl(inRegion(vault.getBaseUrl()));
+    vault.setMapRulesUrl(inRegion(vault.getMapRulesUrl()));
+    vault.setModRulesUrl(inRegion(vault.getModRulesUrl()));
+    vault.setMapValidationUrl(inRegion(vault.getMapValidationUrl()));
+    vault.setMapDownloadUrlFormat(inRegion(vault.getMapDownloadUrlFormat()));
+    vault.setMapPreviewUrlFormat(inRegion(vault.getMapPreviewUrlFormat()));
+    vault.setReplayDownloadUrlFormat(inRegion(vault.getReplayDownloadUrlFormat()));
+    forgedAlliance.setExeUrl(inRegion(forgedAlliance.getExeUrl()));
+    website.setBaseUrl(inRegion(website.getBaseUrl()));
+    website.setReportUrl(inRegion(website.getReportUrl()));
+    website.setNewsHubUrl(inRegion(website.getNewsHubUrl()));
+    unitDatabase.setEtfreemanUrl(inRegion(unitDatabase.getEtfreemanUrl()));
+    links.replaceAll((name, url) -> inRegion(url));
+    helpLinks.replaceAll((name, url) -> inRegion(url));
   }
 
   @Data

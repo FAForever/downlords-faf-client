@@ -5,6 +5,7 @@ import com.faforever.client.fa.ForgedAllianceLaunchService;
 import com.faforever.client.fx.PlatformService;
 import com.faforever.client.game.error.GameUpdateException;
 import com.faforever.client.i18n.I18n;
+import com.faforever.client.io.RegionalConnection;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.preferences.DataPrefs;
@@ -66,7 +67,7 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
   private final DataPrefs dataPrefs;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
 
-  private final String fafExeUrl;
+  private final ClientProperties clientProperties;
 
   private Integer version;
   private boolean forReplays;
@@ -84,7 +85,7 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
     this.dataPrefs = dataPrefs;
     this.forgedAlliancePrefs = forgedAlliancePrefs;
 
-    this.fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
+    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -114,8 +115,9 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
     }
     ResourceLocks.acquireDownloadLock();
     try {
+      String fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
       log.debug("Downloading `{}` to `{}`", fafExeUrl, exePath);
-      URLConnection urlConnection = new URL(fafExeUrl).openConnection();
+      URLConnection urlConnection = RegionalConnection.open(new URL(fafExeUrl), clientProperties);
       try (InputStream inputStream = urlConnection.getInputStream();
            OutputStream outputStream = Files.newOutputStream(exePath)) {
         ByteCopier.from(inputStream)
