@@ -23,7 +23,9 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -110,6 +112,20 @@ public class AvatarPickerCustomMenuItemControllerTest extends PlatformTest {
         PlayerInfoBuilder.create().defaultValues().avatar(fromLobby).socialStatus(SocialStatus.SELF).get()));
 
     assertEquals(fromApi, instance.avatarComboBox.getSelectionModel().getSelectedItem());
+  }
+
+  @Test
+  public void testNoAvatarIsSelectedForAPlayerWithoutOne() throws Exception {
+    Avatar avatar = Instancio.create(Avatar.class);
+    when(avatarService.getAvailableAvatars()).thenReturn(CompletableFuture.completedFuture(Collections.singletonList(avatar)));
+    when(i18n.get("chat.userContext.noAvatar")).thenReturn("no avatar");
+
+    runOnFxThreadAndWait(() -> instance.setObject(
+        PlayerInfoBuilder.create().defaultValues().avatar(null).socialStatus(SocialStatus.SELF).get()));
+
+    assertTrue(instance.getRoot().isVisible());
+    assertEquals("no avatar", instance.avatarComboBox.getSelectionModel().getSelectedItem().description());
+    verify(avatarService, never()).changeAvatar(any());
   }
 
   @Test

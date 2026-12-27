@@ -66,7 +66,8 @@ public class AvatarPickerCustomMenuItemController extends AbstractCustomMenuItem
       ObservableList<Avatar> items = FXCollections.observableArrayList(avatars);
       items.addFirst(noAvatar);
 
-      Avatar currentAvatar = object.getAvatar();
+      // A player without an avatar has none here; the "no avatar" item has no address either, so it is selected
+      Avatar currentAvatar = Objects.requireNonNullElse(object.getAvatar(), noAvatar);
       avatarComboBox.getItems().setAll(items);
       avatarComboBox.getSelectionModel().select(items.stream()
           // matching via id is not possible, as the server does not provide the avatar id. It names the usual address,
