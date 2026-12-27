@@ -164,7 +164,7 @@ public class ClientProperties {
     private String baseUrl;
   }
 
-  public void updateFromEndpoint(ServerEndpoints serverEndpoints) {
+  public synchronized void updateFromEndpoint(ServerEndpoints serverEndpoints) {
     UrlEndpoint user = serverEndpoints.getUser();
     if (user != null) {
       this.user.setBaseUrl(user.getUrl());
@@ -193,7 +193,7 @@ public class ClientProperties {
   /**
    * Takes that way to FAF's services from now on: moves every address to it.
    */
-  public void setRegion(ServerRegion region) {
+  public synchronized void setRegion(ServerRegion region) {
     this.region = region;
     applyRegion();
   }

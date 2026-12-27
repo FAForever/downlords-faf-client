@@ -129,7 +129,8 @@ public class PreferencesService implements InitializingBean {
     return vaultBaseDirectory != null && !US_ASCII.newEncoder().canEncode(vaultBaseDirectory.toString());
   }
 
-  private ClientConfiguration getRemotePreferences() throws IOException {
+  /** One read at a time, so that the update check and the login screen get the same config. */
+  private synchronized ClientConfiguration getRemotePreferences() throws IOException {
     if (clientConfiguration != null) {
       return clientConfiguration;
     }

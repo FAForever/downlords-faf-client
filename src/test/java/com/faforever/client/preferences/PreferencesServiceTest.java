@@ -21,12 +21,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,6 +82,16 @@ public class PreferencesServiceTest extends ServiceTest {
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
     assertEquals("Main", configuration.getEndpoints().getFirst().getName());
+  }
+
+  @Test
+  public void testRemotePreferencesAreReadOnceForTwoAtTheSameTime() throws Exception {
+    clientProperties.setClientConfigUrl(startConfigServer());
+
+    CompletableFuture<ClientConfiguration> first = instance.getRemotePreferencesAsync();
+    CompletableFuture<ClientConfiguration> second = instance.getRemotePreferencesAsync();
+
+    assertSame(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
   }
 
   @Test
