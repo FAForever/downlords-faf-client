@@ -27,6 +27,7 @@ public class ServerRegionTest {
   @ValueSource(strings = {
       "https://github.com/FAForever/faf-java-commons",
       "https://turn.faforever.com",
+      "https://unitdb.faforever.com/",
       "https://api.faforever.com.example.org/a",
       "https://example.org/?from=https://api.faforever.com",
       "http://localhost:8010",

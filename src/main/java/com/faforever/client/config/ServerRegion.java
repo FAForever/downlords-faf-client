@@ -19,10 +19,12 @@ public enum ServerRegion {
   /** Through FAF's relay in Russia: {@code api.ru.faforever.com} for {@code api.faforever.com}. */
   RUSSIA("login.region.russia", ".ru");
 
-  /** The names that exist in every region. FAF's other names, its TURN servers among them, are used as they are. */
-  private static final Set<String> SERVED = Set.of("hydra", "user", "api", "ice", "ws", "lobby", "content", "replay",
-                                                   "replay-ws", "chat", "www", "downloads", "direct", "forum", "forums",
-                                                   "wiki", "unitdb");
+  /**
+   * The names that exist in every region. FAF's other names are used as they are, its TURN servers among them, and the
+   * unit database, which GitHub serves.
+   */
+  private static final Set<String> SERVED = Set.of("hydra", "user", "api", "ws", "content", "replay", "replay-ws",
+                                                   "chat", "www", "downloads", "direct", "forum", "forums", "wiki");
 
   /** A URL or a bare host of FAF's main or test server: scheme, service, region, domain. */
   private static final Pattern FAF_ADDRESS = Pattern.compile(

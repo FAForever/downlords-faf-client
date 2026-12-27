@@ -238,7 +238,6 @@ public class ClientProperties {
     website.setBaseUrl(inRegion(website.getBaseUrl()));
     website.setReportUrl(inRegion(website.getReportUrl()));
     website.setNewsHubUrl(inRegion(website.getNewsHubUrl()));
-    unitDatabase.setEtfreemanUrl(inRegion(unitDatabase.getEtfreemanUrl()));
     iceAdapter.setDownloadUrlFormats(inRegion(iceAdapter.getDownloadUrlFormats()));
     juiceIceAdapter.setWindowsDownloadUrlFormats(inRegion(juiceIceAdapter.getWindowsDownloadUrlFormats()));
     juiceIceAdapter.setLinuxDownloadUrlFormats(inRegion(juiceIceAdapter.getLinuxDownloadUrlFormats()));
