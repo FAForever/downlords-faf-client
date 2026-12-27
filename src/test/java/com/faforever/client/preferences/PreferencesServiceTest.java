@@ -1,6 +1,7 @@
 package com.faforever.client.preferences;
 
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.config.ServerRegion;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.os.OsPosix;
 import com.faforever.client.test.ServiceTest;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class PreferencesServiceTest extends ServiceTest {
 
-  private static final InetAddress LOOPBACK_ADDRESS = InetAddress.getLoopbackAddress();
+  private static final InetAddress LOOPBACK_ADDRESS = InetAddress.ofLiteral("127.0.0.1");
   private static final String CONFIG = """
       {"endpoints": [{"name": "Main", "api": {"url": "https://api.faforever.com"}}]}""";
 
@@ -59,6 +60,16 @@ public class PreferencesServiceTest extends ServiceTest {
     if (silentServer != null) {
       silentServer.close();
     }
+  }
+
+  @Test
+  public void testSavedRegionIsTakenBeforeAnythingIsRead() {
+    preferences.getLogin().setRegion(ServerRegion.RUSSIA);
+    clientProperties.getApi().setBaseUrl("https://api.faforever.com");
+
+    new PreferencesService(clientProperties, preferences, new ObjectMapper());
+
+    assertEquals("https://api.ru.faforever.com", clientProperties.getApi().getBaseUrl());
   }
 
   @Test

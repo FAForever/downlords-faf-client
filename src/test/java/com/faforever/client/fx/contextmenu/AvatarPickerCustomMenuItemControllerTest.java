@@ -100,6 +100,19 @@ public class AvatarPickerCustomMenuItemControllerTest extends PlatformTest {
   }
 
   @Test
+  public void testCurrentAvatarIsFoundWhenBothNameTheUsualAddress() throws Exception {
+    clientProperties.setRegion(ServerRegion.RUSSIA);
+    Avatar fromLobby = new Avatar(null, URI.create("https://content.faforever.com/faf/avatars/a.png").toURL(), "a");
+    Avatar fromApi = new Avatar(1, URI.create("https://content.faforever.com/faf/avatars/a.png").toURL(), "a");
+    when(avatarService.getAvailableAvatars()).thenReturn(CompletableFuture.completedFuture(List.of(fromApi)));
+
+    runOnFxThreadAndWait(() -> instance.setObject(
+        PlayerInfoBuilder.create().defaultValues().avatar(fromLobby).socialStatus(SocialStatus.SELF).get()));
+
+    assertEquals(fromApi, instance.avatarComboBox.getSelectionModel().getSelectedItem());
+  }
+
+  @Test
   public void testSelectNoAvatar() throws Exception {
     Avatar avatar = Instancio.create(Avatar.class);
     when(avatarService.getAvailableAvatars()).thenReturn(CompletableFuture.completedFuture(Collections.singletonList(avatar)));

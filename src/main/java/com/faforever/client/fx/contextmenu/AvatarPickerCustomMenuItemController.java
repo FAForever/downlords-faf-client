@@ -70,8 +70,9 @@ public class AvatarPickerCustomMenuItemController extends AbstractCustomMenuItem
       avatarComboBox.getItems().setAll(items);
       avatarComboBox.getSelectionModel().select(items.stream()
           // matching via id is not possible, as the server does not provide the avatar id. It names the usual address,
-          // the API the one of our region
-          .filter(avatarBean -> Objects.equals(avatarBean.url(), clientProperties.inRegion(currentAvatar.url())))
+          // the API may name the one of our region
+          .filter(avatarBean -> Objects.equals(clientProperties.inRegion(avatarBean.url()),
+                                               clientProperties.inRegion(currentAvatar.url())))
           .findFirst()
           .orElse(null));
 

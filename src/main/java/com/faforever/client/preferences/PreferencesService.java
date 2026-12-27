@@ -1,6 +1,7 @@
 package com.faforever.client.preferences;
 
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.config.ServerRegion;
 import com.faforever.client.game.error.GameLaunchException;
 import com.faforever.client.update.ClientConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +25,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -46,6 +48,8 @@ public class PreferencesService implements InitializingBean {
   public PreferencesService(ClientProperties clientProperties, Preferences preferences, ObjectMapper objectMapper) {
     this.clientProperties = clientProperties;
     this.preferences = preferences;
+    // Here, because every read of the client config comes through this service, the update check's at startup included.
+    clientProperties.setRegion(Objects.requireNonNullElse(preferences.getLogin().getRegion(), ServerRegion.DEFAULT));
 
     configurationReader = objectMapper.readerFor(ClientConfiguration.class);
   }

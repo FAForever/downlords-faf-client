@@ -106,7 +106,6 @@ public class LoginController extends NodeController<Pane> {
   protected void onInitialize() {
     JavaFxUtil.bindManagedToVisible(downloadUpdateButton, loginErrorLabel, loginFormPane,
         serverConfigPane, errorPane, loginProgressPane, deviceCodePane, messagesContainer, loginButton);
-    // Before anything asks FAF: the client config and the update check take the player's way, too.
     initializeRegion();
     updateInfoFuture = clientUpdateService.getNewestUpdate();
 
