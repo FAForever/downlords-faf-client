@@ -340,14 +340,16 @@ return console.askOkCancel(message, true);
               </action>
               <action id="827" beanClass="com.install4j.runtime.beans.actions.misc.RunExecutableAction" actionElevationType="none" rollbackBarrierExitCode="0">
                 <serializedBean>
-                  <property name="arguments" type="array" elementType="string" length="1">
+                  <property name="arguments" type="array" elementType="string" length="2">
                     <element index="0">--aot-training</element>
+                    <element index="1">-J-splash:none</element>
                   </property>
                   <property name="executable">
                     <object class="java.io.File">
                       <string>${installer:sys.installationDir}/faf-client.exe</string>
                     </object>
                   </property>
+                  <property name="useRollbackExecutable" type="boolean" value="true" />
                   <property name="wait" type="boolean" value="true" />
                 </serializedBean>
               </action>
