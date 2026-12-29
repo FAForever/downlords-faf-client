@@ -122,9 +122,8 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
                  .subscribe();
 
       connectionState.subscribe((oldValue, newValue) -> {
-        if (autoReconnect.get() && oldValue == ConnectionState.CONNECTED && newValue == ConnectionState.DISCONNECTED) {
-          reconnectLogin.update(connectAndLogIn().subscribe(null, throwable -> log.error(
-              "Auto-reconnect to lobby failed", throwable)));
+        if (oldValue == ConnectionState.CONNECTED && newValue == ConnectionState.DISCONNECTED) {
+          startAutoReconnect();
         }
       });
       running = true;
@@ -223,10 +222,22 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
     return lobbyClient.requestJoinGame(gameId, password).toFuture();
   }
 
+  /** A disconnect in the meantime waits until the login is known, so that it can end it. */
+  private void startAutoReconnect() {
+    synchronized (reconnectLogin) {
+      if (autoReconnect.get()) {
+        reconnectLogin.update(connectAndLogIn().subscribe(null, throwable -> log.error(
+            "Auto-reconnect to lobby failed", throwable)));
+      }
+    }
+  }
+
   public void disconnect() {
-    autoReconnect.set(false);
-    currentLoginMono.set(null);
-    reconnectLogin.update(null);
+    synchronized (reconnectLogin) {
+      autoReconnect.set(false);
+      currentLoginMono.set(null);
+      reconnectLogin.update(null);
+    }
     log.info("Closing lobby server connection");
     lobbyClient.disconnect();
   }

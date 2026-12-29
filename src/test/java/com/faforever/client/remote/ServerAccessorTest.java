@@ -109,6 +109,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -378,6 +379,32 @@ public class ServerAccessorTest extends ServiceTest {
     assertNotNull(mockApi.takeRequest(5, TimeUnit.SECONDS));
     instance.disconnect();
 
+    assertNull(mockApi.takeRequest(2, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testDisconnectWhileTheAutomaticReconnectStartsEndsIt() throws Exception {
+    mockApi.takeRequest();
+    mockApi.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    clientProperties.getServer().setRetryDelaySeconds(0);
+    instance.setTimeoutLoginReconnectSeconds(1);
+    CompletableFuture<Void> disconnected = new CompletableFuture<>();
+    doAnswer(_ -> {
+      Thread disconnect = new Thread(() -> {
+        instance.disconnect();
+        disconnected.complete(null);
+      });
+      disconnect.start();
+      // Long enough for a disconnect that doesn't wait for the start of the login
+      disconnect.join(500);
+      return Mono.just(token);
+    }).when(tokenRetriever).getRefreshedTokenValue();
+
+    serverConnection.dispose();
+    disconnected.get(TIMEOUT, TIMEOUT_UNIT);
+
+    // The reconnect may have asked once before it ended; one that is still wanted asks again after a second
+    mockApi.takeRequest(500, TimeUnit.MILLISECONDS);
     assertNull(mockApi.takeRequest(2, TimeUnit.SECONDS));
   }
 
