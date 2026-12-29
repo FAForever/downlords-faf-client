@@ -6,6 +6,9 @@ import com.faforever.client.i18n.I18n;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
 import com.faforever.client.test.ServiceTest;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -19,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -110,6 +114,28 @@ public class GameBinariesUpdateTaskTest extends ServiceTest {
     Path faExePath = Files.createFile(fafBinDirectory.resolve("ForgedAlliance.exe"));
     instance.downloadFafExeIfNecessary(faExePath);
     Mockito.verify(platformService).setUnixExecutableAndWritableBits(faExePath);
+  }
+
+  @Test
+  public void testGameIsDownloadedUnderItsNameOnlyWhenComplete() throws Exception {
+    Path exePath = fafBinDirectory.resolve("ForgedAlliance.exe");
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setBody("ga").setHeader("Content-Length", 4)
+                                       .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END));
+      server.enqueue(new MockResponse().setBody("game"));
+      clientProperties.getForgedAlliance().setExeUrl("http://127.0.0.1:%d/ForgedAlliance.exe".formatted(server.getPort()));
+
+      assertThrows(IOException.class, () -> instance.downloadFafExeIfNecessary(exePath));
+      try (Stream<Path> files = Files.list(fafBinDirectory)) {
+        assertThat(files.toList(), is(List.of()));
+      }
+
+      instance.downloadFafExeIfNecessary(exePath);
+      assertThat(Files.readString(exePath), is("game"));
+      try (Stream<Path> files = Files.list(fafBinDirectory)) {
+        assertThat(files.toList(), is(List.of(exePath)));
+      }
+    }
   }
 
   private void createFileWithSize(Path file, int size) throws IOException {

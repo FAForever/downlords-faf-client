@@ -60,7 +60,11 @@ public class CheckForUpdateTask extends CompletableTask<UpdateInfo> {
         return null;
       }
 
-      int fileSize = fileSizeReader.getFileSize(clientProperties.inRegion(downloadUrl)).join();
+      URL regionalUrl = clientProperties.inRegion(downloadUrl);
+      int fileSize = fileSizeReader.getFileSize(regionalUrl).join();
+      if (fileSize < 0 && !regionalUrl.toExternalForm().equals(downloadUrl.toExternalForm())) {
+        fileSize = fileSizeReader.getFileSize(downloadUrl).join();
+      }
 
       return new UpdateInfo(
           version,

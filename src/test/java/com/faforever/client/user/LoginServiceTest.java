@@ -18,11 +18,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 import reactor.test.publisher.TestPublisher;
 
 import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -249,6 +251,64 @@ public class LoginServiceTest extends ServiceTest {
     assertNull(instance.getOwnUser());
     assertFalse(instance.isLoggedIn());
     verify(tokenRetriever).loginWithRefreshToken();
+  }
+
+  @Test
+  public void testCancelledLoginLeavesNothingForTheNextOne() {
+    loginPrefs.setRememberMe(true);
+    TestPublisher<Player> lobbyLogin = TestPublisher.create();
+    when(fafServerAccessor.getConnectionState()).thenReturn(ConnectionState.DISCONNECTED);
+    when(fafApiAccessor.getMe()).thenReturn(Mono.just(meResult));
+    when(fafServerAccessor.connectAndLogIn()).thenReturn(lobbyLogin.mono());
+    when(tokenRetriever.loginWithDeviceCode(DEVICE_CODE)).thenReturn(Mono.empty());
+
+    Disposable login = instance.login(DEVICE_CODE).subscribe();
+    lobbyLogin.assertSubscribers(1);
+    verify(fafServerAccessor, never()).disconnect();
+
+    login.dispose();
+
+    lobbyLogin.assertCancelled();
+    verify(fafServerAccessor).disconnect();
+    verify(fafApiAccessor).reset();
+    verify(tokenRetriever).invalidateAccessToken();
+    // The saved sign-in stays
+    verify(tokenRetriever, never()).invalidateToken();
+    assertFalse(instance.isLoggedIn());
+    assertTrue(loginPrefs.isRememberMe());
+  }
+
+  @Test
+  public void testLoginCancelledWhileTheAnswersAreTakenDoesNotLogIn() {
+    TestPublisher<Player> lobbyLogin = TestPublisher.create();
+    AtomicReference<Disposable> login = new AtomicReference<>();
+    MeResult cancellingResult = new MeResult() {
+      @Override
+      public String getUserId() {
+        login.get().dispose();
+        return "1";
+      }
+    };
+    when(fafServerAccessor.getConnectionState()).thenReturn(ConnectionState.DISCONNECTED);
+    when(fafApiAccessor.getMe()).thenReturn(Mono.just(cancellingResult));
+    when(fafServerAccessor.connectAndLogIn()).thenReturn(lobbyLogin.mono());
+    when(tokenRetriever.loginWithDeviceCode(DEVICE_CODE)).thenReturn(Mono.empty());
+
+    login.set(instance.login(DEVICE_CODE).subscribe());
+    lobbyLogin.emit(me);
+
+    assertFalse(instance.isLoggedIn());
+    assertNull(instance.getOwnUser());
+    assertNull(instance.getOwnPlayer());
+    verify(fafServerAccessor).disconnect();
+  }
+
+  @Test
+  public void testFinishedLoginIsNotEnded() throws Exception {
+    testLogin();
+
+    verify(fafServerAccessor, never()).disconnect();
+    verify(tokenRetriever, never()).invalidateAccessToken();
   }
 
   @Test

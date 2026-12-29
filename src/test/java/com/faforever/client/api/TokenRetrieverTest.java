@@ -10,10 +10,12 @@ import com.faforever.client.test.ServiceTest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Disposable;
 import reactor.test.StepVerifier;
 
 import java.net.URLDecoder;
@@ -215,6 +217,27 @@ public class TokenRetrieverTest extends ServiceTest {
     prepareErrorResponse();
 
     StepVerifier.create(instance.getRefreshedTokenValue()).verifyError(TokenRetrievalException.class);
+  }
+
+  @Test
+  public void testTokenOfACancelledLoginIsNotUsedForTheNextOne() throws Exception {
+    // The request for the saved sign-in hangs
+    mockApi.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    Disposable savedSignIn = instance.loginWithRefreshToken().subscribe();
+    assertEquals("abc", takeRequestParams().get(REFRESH_TOKEN));
+
+    savedSignIn.dispose();
+    instance.invalidateAccessToken();
+    assertEquals("abc", loginPrefs.getRefreshToken());
+
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "second", ACCESS_TOKEN, "device", TOKEN_TYPE, "bearer"));
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "third", ACCESS_TOKEN, "new", TOKEN_TYPE, "bearer"));
+    StepVerifier.create(instance.loginWithDeviceCode(DEVICE_CODE).then(instance.getRefreshedTokenValue()))
+                .expectNext("new")
+                .expectComplete()
+                .verify(Duration.ofSeconds(10));
+    takeRequestParams();
+    assertEquals("second", takeRequestParams().get(REFRESH_TOKEN));
   }
 
   @Test

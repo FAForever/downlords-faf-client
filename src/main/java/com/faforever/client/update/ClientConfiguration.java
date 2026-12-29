@@ -1,5 +1,6 @@
 package com.faforever.client.update;
 
+import com.faforever.client.config.ServerRegion;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -18,6 +19,8 @@ import java.util.List;
 public class ClientConfiguration {
   private ReleaseInfo latestRelease;
   private List<ServerEndpoints> endpoints;
+  /** Further ways to the endpoints, beside the ones the client ships with. */
+  private List<ServerRegion> regions = List.of();
   private GitHubRepo gitHubRepo;
 
   @Data

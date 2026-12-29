@@ -4,11 +4,22 @@ import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
+import com.faforever.client.mapstruct.UrlMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mapstruct.factory.Mappers;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
 
 import java.net.URI;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -20,6 +31,7 @@ public class ClientPropertiesTest {
   @BeforeEach
   public void setUp() {
     instance = new ClientProperties();
+    instance.setRegions(List.of(new ServerRegion("ru", "Russia")));
     instance.getVault().setBaseUrl("https://content.faforever.com");
     instance.getVault().setMapDownloadUrlFormat("https://content.faforever.com/maps/%s.zip");
     instance.getVault().setMapPreviewUrlFormat("https://content.faforever.com/maps/previews/%s/%s.png");
@@ -39,16 +51,16 @@ public class ClientPropertiesTest {
   public void testRegionMovesEveryAddressAndBack() {
     instance.updateFromEndpoint(endpoint("faforever.com"));
 
-    instance.setRegion(ServerRegion.RUSSIA);
+    instance.selectRegion("ru");
     assertAddresses("ru.faforever.com", "ru.faforever.com");
 
-    instance.setRegion(ServerRegion.DEFAULT);
+    instance.selectRegion("");
     assertAddresses("faforever.com", "faforever.com");
   }
 
   @Test
   public void testServerSelectedLaterIsReachedTheSameWay() {
-    instance.setRegion(ServerRegion.RUSSIA);
+    instance.selectRegion("ru");
     assertEquals("https://content.ru.faforever.com/maps/%s.zip", instance.getVault().getMapDownloadUrlFormat());
 
     instance.updateFromEndpoint(endpoint("faforever.com"));
@@ -62,14 +74,74 @@ public class ClientPropertiesTest {
   public void testUrlsFafGaveAreOpenedInTheRegion() throws Exception {
     URL map = URI.create("https://content.faforever.com/maps/a.v0001.zip").toURL();
     URL file = URI.create("file:/C:/maps/a.zip").toURL();
-    URL withSpace = new URL("https://content.faforever.com/faf/avatars/a b.png");
-    URL other = new URL("https://example.org/a map.zip");
-    instance.setRegion(ServerRegion.RUSSIA);
+    // The way the URLs from the database are made: as text, with the spaces that are in it
+    URL withSpace = Mappers.getMapper(UrlMapper.class).map("https://content.faforever.com/faf/avatars/a b.png");
+    URL encoded = URI.create("https://content.faforever.com/faf/avatars/a%20b.png").toURL();
+    instance.selectRegion("ru");
 
     assertEquals("https://content.ru.faforever.com/maps/a.v0001.zip", instance.inRegion(map).toExternalForm());
     assertEquals(file, instance.inRegion(file));
-    assertEquals("https://content.ru.faforever.com/faf/avatars/a b.png", instance.inRegion(withSpace).toExternalForm());
-    assertEquals(other, instance.inRegion(other));
+    String russianAvatar = "https://content.ru.faforever.com/faf/avatars/a%20b.png";
+    assertEquals(russianAvatar, instance.inRegion(withSpace).toExternalForm());
+    assertEquals(russianAvatar, instance.inRegion(encoded).toExternalForm());
+  }
+
+  @Test
+  public void testEveryRegionStartsWithTheSelectedOne() {
+    instance.addRegions(List.of(new ServerRegion("kz", "Kazakhstan")));
+    String usual = "https://content.faforever.com/dfc-config.json";
+    String russia = "https://content.ru.faforever.com/dfc-config.json";
+    String kazakhstan = "https://content.kz.faforever.com/dfc-config.json";
+
+    assertEquals(List.of(usual, russia, kazakhstan), new ArrayList<>(instance.inEveryRegion(usual)));
+
+    instance.selectRegion("kz");
+    assertEquals(List.of(kazakhstan, usual, russia), new ArrayList<>(instance.inEveryRegion(usual)));
+  }
+
+  @Test
+  public void testARegionTheClientDoesNotShipWithIsTaken() {
+    instance.updateFromEndpoint(endpoint("faforever.com"));
+
+    // Saved by the player before, and the config that names it isn't read yet
+    instance.selectRegion("kz");
+    assertAddresses("kz.faforever.com", "kz.faforever.com");
+    assertEquals("kz", instance.getRegion().name());
+
+    instance.addRegions(List.of(new ServerRegion("kz", "Kazakhstan")));
+    assertEquals("Kazakhstan", instance.getRegion().name());
+
+    instance.selectRegion("");
+    assertAddresses("faforever.com", "faforever.com");
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"", "RUSSIA", "a.b", "evil.example/", " "})
+  public void testAnIdThatIsNoPartOfAnAddressMeansTheUsualAddresses(String id) {
+    instance.updateFromEndpoint(endpoint("faforever.com"));
+    instance.selectRegion("ru");
+
+    instance.selectRegion(id);
+
+    assertEquals(ServerRegion.DIRECT, instance.getRegion());
+    assertAddresses("faforever.com", "faforever.com");
+
+    instance.addRegions(List.of(new ServerRegion(id, "Name")));
+    assertEquals(1, instance.getRegions().size());
+  }
+
+  @Test
+  public void testTheShippedSettingsReadTheClientConfigThroughTheRelayInRussiaToo() throws Exception {
+    PropertySource<?> settings = new YamlPropertySourceLoader()
+        .load("application", new ClassPathResource("application.yml")).getFirst();
+
+    ClientProperties shipped = new Binder(ConfigurationPropertySources.from(settings))
+        .bind("faf-client", ClientProperties.class).get();
+
+    assertEquals(List.of(new ServerRegion("ru", "Russia")), shipped.getRegions());
+    assertEquals(List.of("https://content.faforever.com/dfc-config.json", "https://content.ru.faforever.com/dfc-config.json"),
+                 new ArrayList<>(shipped.inEveryRegion(shipped.getClientConfigUrl())));
   }
 
   @Test
@@ -78,7 +150,7 @@ public class ClientPropertiesTest {
     local.setName("Local server");
     local.setApi(new UrlEndpoint());
     local.getApi().setUrl("http://localhost:8010");
-    instance.setRegion(ServerRegion.RUSSIA);
+    instance.selectRegion("ru");
 
     instance.updateFromEndpoint(local);
 

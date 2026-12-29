@@ -4,7 +4,6 @@ import com.faforever.client.avatar.Avatar;
 import com.faforever.client.avatar.AvatarService;
 import com.faforever.client.builders.PlayerInfoBuilder;
 import com.faforever.client.config.ClientProperties;
-import com.faforever.client.config.ServerRegion;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.player.SocialStatus;
 import com.faforever.client.test.PlatformTest;
@@ -90,7 +89,7 @@ public class AvatarPickerCustomMenuItemControllerTest extends PlatformTest {
 
   @Test
   public void testCurrentAvatarIsFoundInAnotherRegion() throws Exception {
-    clientProperties.setRegion(ServerRegion.RUSSIA);
+    clientProperties.selectRegion("ru");
     Avatar fromLobby = new Avatar(null, URI.create("https://content.faforever.com/faf/avatars/a.png").toURL(), "a");
     Avatar fromApi = new Avatar(1, URI.create("https://content.ru.faforever.com/faf/avatars/a.png").toURL(), "a");
     when(avatarService.getAvailableAvatars()).thenReturn(CompletableFuture.completedFuture(List.of(fromApi)));
@@ -103,7 +102,7 @@ public class AvatarPickerCustomMenuItemControllerTest extends PlatformTest {
 
   @Test
   public void testCurrentAvatarIsFoundWhenBothNameTheUsualAddress() throws Exception {
-    clientProperties.setRegion(ServerRegion.RUSSIA);
+    clientProperties.selectRegion("ru");
     Avatar fromLobby = new Avatar(null, URI.create("https://content.faforever.com/faf/avatars/a.png").toURL(), "a");
     Avatar fromApi = new Avatar(1, URI.create("https://content.faforever.com/faf/avatars/a.png").toURL(), "a");
     when(avatarService.getAvailableAvatars()).thenReturn(CompletableFuture.completedFuture(List.of(fromApi)));

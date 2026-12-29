@@ -20,6 +20,7 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -31,12 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 
 public class PreferencesServiceTest extends ServiceTest {
 
   private static final InetAddress LOOPBACK_ADDRESS = InetAddress.ofLiteral("127.0.0.1");
   private static final String CONFIG = """
-      {"endpoints": [{"name": "Main", "api": {"url": "https://api.faforever.com"}}]}""";
+      {"endpoints": [{"name": "Main", "api": {"url": "https://api.faforever.com"}}],
+       "regions": [{"id": "kz", "name": "Kazakhstan"}, {"id": "by"}]}""";
 
   private PreferencesService instance;
   private HttpServer configServer;
@@ -66,7 +69,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
   @Test
   public void testSavedRegionIsTakenBeforeAnythingIsRead() {
-    preferences.getLogin().setRegion(ServerRegion.RUSSIA);
+    preferences.getLogin().setRegion("ru");
     clientProperties.getApi().setBaseUrl("https://api.faforever.com");
 
     new PreferencesService(clientProperties, preferences, new ObjectMapper());
@@ -76,17 +79,17 @@ public class PreferencesServiceTest extends ServiceTest {
 
   @Test
   public void testRemotePreferencesReadFromTheFirstAddress() throws Exception {
-    clientProperties.setClientConfigUrl(startConfigServer());
-    clientProperties.setClientConfigFallbackUrls(List.of(unusedAddress()));
+    useConfigAddresses(startConfigServer(), unusedAddress());
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
     assertEquals("Main", configuration.getEndpoints().getFirst().getName());
+    assertEquals(List.of(new ServerRegion("kz", "Kazakhstan"), new ServerRegion("by", "by")), configuration.getRegions());
   }
 
   @Test
   public void testRemotePreferencesAreReadOnceForTwoAtTheSameTime() throws Exception {
-    clientProperties.setClientConfigUrl(startConfigServer());
+    useConfigAddresses(startConfigServer());
 
     CompletableFuture<ClientConfiguration> first = instance.getRemotePreferencesAsync();
     CompletableFuture<ClientConfiguration> second = instance.getRemotePreferencesAsync();
@@ -96,8 +99,7 @@ public class PreferencesServiceTest extends ServiceTest {
 
   @Test
   public void testRemotePreferencesFallBackWhenTheFirstAddressRefuses() throws Exception {
-    clientProperties.setClientConfigUrl(unusedAddress());
-    clientProperties.setClientConfigFallbackUrls(List.of(startConfigServer()));
+    useConfigAddresses(unusedAddress(), startConfigServer());
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
@@ -109,8 +111,7 @@ public class PreferencesServiceTest extends ServiceTest {
     // Accepts the connection and never answers, like a connection that is cut off after it was opened.
     silentServer = new ServerSocket(0, 1, LOOPBACK_ADDRESS);
     clientProperties.setClientConfigReadTimeout(Duration.ofMillis(300));
-    clientProperties.setClientConfigUrl(address(silentServer.getLocalPort()));
-    clientProperties.setClientConfigFallbackUrls(List.of(startConfigServer()));
+    useConfigAddresses(address(silentServer.getLocalPort()), startConfigServer());
 
     ClientConfiguration configuration = instance.getRemotePreferencesAsync().get(10, TimeUnit.SECONDS);
 
@@ -119,14 +120,20 @@ public class PreferencesServiceTest extends ServiceTest {
 
   @Test
   public void testRemotePreferencesFailWhenNoAddressAnswers() throws Exception {
-    clientProperties.setClientConfigUrl(unusedAddress());
-    clientProperties.setClientConfigFallbackUrls(List.of(unusedAddress()));
+    useConfigAddresses(unusedAddress(), unusedAddress());
 
     CompletionException exception = assertThrows(CompletionException.class,
                                                  () -> instance.getRemotePreferencesAsync().join());
 
     assertInstanceOf(IOException.class, exception.getCause());
     assertEquals(1, exception.getCause().getSuppressed().length);
+  }
+
+  /** The addresses of the client config in the regions, in the order they are tried. */
+  private void useConfigAddresses(String... addresses) {
+    String usualAddress = "https://content.faforever.com/dfc-config.json";
+    clientProperties.setClientConfigUrl(usualAddress);
+    doReturn(new LinkedHashSet<>(List.of(addresses))).when(clientProperties).inEveryRegion(usualAddress);
   }
 
   private String startConfigServer() throws IOException {

@@ -20,7 +20,11 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.function.TupleUtils;
+import reactor.util.function.Tuple2;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Lazy
 @Service
@@ -56,23 +60,37 @@ public class LoginService implements InitializingBean {
 
   public Mono<Void> login(DeviceCodeResponse deviceCode) {
     log.info("Logging in with device code");
-    return tokenRetriever.loginWithDeviceCode(deviceCode).then(loginToServices());
+    return login(tokenRetriever.loginWithDeviceCode(deviceCode));
   }
 
   public Mono<Void> loginWithRefreshToken() {
     log.info("Logging in with refresh token");
-    return tokenRetriever.loginWithRefreshToken().then(loginToServices());
+    return login(tokenRetriever.loginWithRefreshToken());
   }
 
-  private Mono<Void> loginToServices() {
-    return Mono.zip(loginToApi(), loginToLobbyServer()).doOnNext(TupleUtils.consumer((meResult, mePlayer) -> {
-      if (Integer.parseInt(meResult.getUserId()) != mePlayer.getId()) {
-        throw new IllegalStateException("Different player logged into server and api");
-      }
+  /** Whatever a cancelled login already has, a token or a connection, must not end up in the next one. */
+  private Mono<Void> login(Mono<Void> tokenLogin) {
+    Mono<Tuple2<MeResult, Player>> serviceLogin = Mono.zip(loginToApi(), loginToLobbyServer());
+    return Mono.defer(() -> {
+      // The answers and the cancellation come on different threads; the first one decides
+      AtomicBoolean decided = new AtomicBoolean();
+      return tokenLogin.then(serviceLogin.doOnNext(TupleUtils.consumer((meResult, mePlayer) -> {
+        if (Integer.parseInt(meResult.getUserId()) != mePlayer.getId()) {
+          throw new IllegalStateException("Different player logged into server and api");
+        }
 
-      ownUser.set(meResult);
-      ownPlayer.set(mePlayer);
-    })).doOnError(throwable -> resetLoginState()).then(Mono.fromRunnable(() -> loggedIn.set(true)));
+        if (decided.compareAndSet(false, true)) {
+          ownUser.set(meResult);
+          ownPlayer.set(mePlayer);
+          loggedIn.set(true);
+        }
+      })).doOnError(throwable -> resetLoginState())).then().doFinally(signalType -> {
+        if (signalType == SignalType.CANCEL && decided.compareAndSet(false, true)) {
+          endSession();
+          tokenRetriever.invalidateAccessToken();
+        }
+      });
+    });
   }
 
   private Mono<MeResult> loginToApi() {
@@ -103,12 +121,16 @@ public class LoginService implements InitializingBean {
 
   private void resetLoginState() {
     loginPrefs.setRememberMe(false);
+    endSession();
+    tokenRetriever.invalidateToken();
+  }
+
+  private void endSession() {
     fafApiAccessor.reset();
     fafServerAccessor.disconnect();
     ownUser.set(null);
     ownPlayer.set(null);
     loggedIn.set(false);
-    tokenRetriever.invalidateToken();
   }
 
   public MeResult getOwnUser() {

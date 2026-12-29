@@ -4,16 +4,25 @@ import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.net.MalformedURLException;
+import java.net.URI;
 import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Data
 @ConfigurationProperties(prefix = "faf-client", ignoreUnknownFields = false)
@@ -41,11 +50,6 @@ public class ClientProperties {
   private Statping statping = new Statping();
   private String translationProjectUrl;
   private String clientConfigUrl;
-  /**
-   * Addresses tried in order when the client config can't be read from {@link #clientConfigUrl}, for players whose
-   * network doesn't reach the main one.
-   */
-  private List<String> clientConfigFallbackUrls = new ArrayList<>();
   private boolean useRemotePreferences;
   private Duration clientConfigConnectTimeout = Duration.ofSeconds(30);
   private Duration clientConfigReadTimeout = Duration.ofSeconds(30);
@@ -53,7 +57,10 @@ public class ClientProperties {
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
-  private ServerRegion region = ServerRegion.DEFAULT;
+  /** The ways to FAF beside the usual addresses. The client config can add more, see {@link #addRegions}. */
+  private volatile List<ServerRegion> regions = new ArrayList<>();
+  @Setter(AccessLevel.NONE)
+  private volatile ServerRegion region = ServerRegion.DIRECT;
 
   @Data
   public static class News {
@@ -191,11 +198,30 @@ public class ClientProperties {
   }
 
   /**
-   * Takes that way to FAF's services from now on: moves every address to it.
+   * Takes that way to FAF's services from now on: moves every address to it. A region that isn't known yet, because the
+   * client config that names it wasn't read, is taken as well.
    */
-  public synchronized void setRegion(ServerRegion region) {
-    this.region = region;
+  public synchronized void selectRegion(String id) {
+    if (ServerRegion.isValidId(id) && regions.stream().noneMatch(known -> known.id().equals(id))) {
+      addRegions(List.of(new ServerRegion(id, id)));
+    }
+    region = findRegion(id);
     applyRegion();
+  }
+
+  /** Adds the regions the client config names, so that a new one doesn't need a new client. */
+  public synchronized void addRegions(Collection<ServerRegion> newRegions) {
+    Map<String, ServerRegion> regionsById = new LinkedHashMap<>();
+    regions.forEach(known -> regionsById.put(known.id(), known));
+    newRegions.stream()
+              .filter(newRegion -> ServerRegion.isValidId(newRegion.id()))
+              .forEach(newRegion -> regionsById.put(newRegion.id(), newRegion));
+    regions = List.copyOf(regionsById.values());
+    region = findRegion(region.id());
+  }
+
+  private ServerRegion findRegion(String id) {
+    return regions.stream().filter(known -> known.id().equals(id)).findFirst().orElse(ServerRegion.DIRECT);
   }
 
   /**
@@ -203,7 +229,21 @@ public class ClientProperties {
    * themselves; this is for the others: our own ones, the client config, and what the lobby and the database name.
    */
   public String inRegion(String address) {
-    return region.localize(address);
+    return inRegion(address, region);
+  }
+
+  private String inRegion(String address, ServerRegion region) {
+    return region.localize(address, regions.stream().map(ServerRegion::id).collect(Collectors.toSet()));
+  }
+
+  /**
+   * The address in every region, for what is read while it isn't known which of them the player's network reaches: the
+   * selected region first, then the usual address, then the others.
+   */
+  public Set<String> inEveryRegion(String address) {
+    return Stream.concat(Stream.of(region, ServerRegion.DIRECT), regions.stream())
+                 .map(everyRegion -> inRegion(address, everyRegion))
+                 .collect(Collectors.toCollection(LinkedHashSet::new));
   }
 
   /** {@link #inRegion(String)} for a URL. */
@@ -212,8 +252,9 @@ public class ClientProperties {
       return null;
     }
     try {
-      return new URL(inRegion(url.toExternalForm()));
-    } catch (MalformedURLException e) {
+      // The database has file names with spaces, which a URI doesn't take
+      return URI.create(inRegion(url.toExternalForm()).replace(" ", "%20")).toURL();
+    } catch (IllegalArgumentException | MalformedURLException e) {
       return url;
     }
   }

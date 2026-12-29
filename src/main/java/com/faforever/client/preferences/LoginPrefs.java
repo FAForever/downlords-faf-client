@@ -2,9 +2,7 @@ package com.faforever.client.preferences;
 
 import com.faforever.client.config.ServerRegion;
 import javafx.beans.property.BooleanProperty;
-import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
-import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 
@@ -12,7 +10,7 @@ import javafx.beans.property.StringProperty;
 
 public class LoginPrefs {
   private final StringProperty endpoint = new SimpleStringProperty();
-  private final ObjectProperty<ServerRegion> region = new SimpleObjectProperty<>(ServerRegion.DEFAULT);
+  private final StringProperty region = new SimpleStringProperty(ServerRegion.DIRECT.id());
   private final StringProperty refreshToken = new SimpleStringProperty();
   private final BooleanProperty rememberMe = new SimpleBooleanProperty(true);
 
@@ -28,15 +26,16 @@ public class LoginPrefs {
     this.endpoint.set(endpoint);
   }
 
-  public ServerRegion getRegion() {
+  /** The {@link ServerRegion#id()} of the way to FAF the player selected. */
+  public String getRegion() {
     return region.get();
   }
 
-  public ObjectProperty<ServerRegion> regionProperty() {
+  public StringProperty regionProperty() {
     return region;
   }
 
-  public void setRegion(ServerRegion region) {
+  public void setRegion(String region) {
     this.region.set(region);
   }
 

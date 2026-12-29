@@ -18,6 +18,7 @@ import com.faforever.client.notification.Severity;
 import com.faforever.client.os.OperatingSystem;
 import com.faforever.client.preferences.LoginPrefs;
 import com.faforever.client.preferences.PreferencesService;
+import com.faforever.client.update.ClientConfiguration;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientUpdateService;
 import com.faforever.client.update.DownloadUpdateTask;
@@ -25,7 +26,6 @@ import com.faforever.client.update.UpdateInfo;
 import com.faforever.client.update.Version;
 import com.faforever.client.user.LoginService;
 import com.faforever.client.util.ClipboardUtil;
-import com.faforever.client.util.ConcurrentUtil;
 import com.faforever.commons.lobby.LoginException;
 import com.google.common.annotations.VisibleForTesting;
 import javafx.beans.property.ReadOnlyObjectProperty;
@@ -46,10 +46,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.context.annotation.Scope;
 import org.springframework.stereotype.Component;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 @Component
@@ -97,9 +101,9 @@ public class LoginController extends NodeController<Pane> {
   @VisibleForTesting
   CompletableFuture<UpdateInfo> updateInfoFuture;
   private CompletableFuture<Void> initializeFuture;
-  private CompletableFuture<Void> loginFuture;
-  /** The config asked for an update, or the saved sign-in is already being used: no new sign-in to start. */
-  private volatile boolean initializedToOtherPane;
+  /** The login under way. Disposing of it cancels it. */
+  private Disposable login = Disposables.disposed();
+  private boolean loginCancelled;
   private String verificationUriComplete;
 
   @Override
@@ -156,62 +160,60 @@ public class LoginController extends NodeController<Pane> {
     );
 
     if (clientProperties.isUseRemotePreferences()) {
+      // On the application thread like the selection of the region: a sign-in finds its addresses all changed or none
       initializeFuture = preferencesService.getRemotePreferencesAsync()
-                                           .thenAccept(clientConfiguration -> {
-                                             List<ServerEndpoints> endpoints = clientConfiguration.getEndpoints();
-                                             ServerEndpoints startingEndpoint = endpoints.stream()
-                                                                                         .filter(
-                                                                                             endpoint -> endpoint.getName()
-                                                                                                                 .equals(
-                                                                                                                     loginPrefs.getEndpoint()))
-                                                                                         .findFirst()
-                                                                                         .orElse(endpoints.getFirst());
-
-                                             clientProperties.updateFromEndpoint(startingEndpoint);
-
-            String minimumVersion = clientConfiguration.getLatestRelease().getMinimumVersion();
-            boolean shouldUpdate = false;
-            if (minimumVersion != null) {
-              shouldUpdate = Version.shouldUpdate(Version.getCurrentVersion(), minimumVersion);
-
-              if (shouldUpdate) {
-                initializedToOtherPane = true;
-                fxApplicationThreadExecutor.execute(() -> showClientOutdatedPane(minimumVersion));
-                return;
-              }
-            }
-
-            fxApplicationThreadExecutor.execute(() -> {
-              environmentComboBox.getItems().addAll(endpoints);
-              environmentComboBox.getSelectionModel().select(startingEndpoint);
-              loginPrefs.endpointProperty()
-                        .bind(environmentComboBox.getSelectionModel()
-                                                 .selectedItemProperty()
-                                                 .map(ServerEndpoints::getName)
-                                                 .when(showing));
-            });
-
-                                             if (loginPrefs.isRememberMe() && loginPrefs.getRefreshToken() != null) {
-                                               initializedToOtherPane = true;
-                                               loginWithToken();
-                                             }
-                                           }).exceptionally(throwable -> {
-            log.error("Could not read remote preferences", throwable);
-            return null;
-          });
+                                           .thenAcceptAsync(this::applyClientConfiguration, fxApplicationThreadExecutor)
+                                           .exceptionally(throwable -> {
+                                             log.error("Could not read remote preferences", throwable);
+                                             return null;
+                                           });
     } else {
       initializeFuture = CompletableFuture.completedFuture(null);
     }
   }
 
-  private void initializeRegion() {
-    ServerRegion region = Objects.requireNonNullElse(loginPrefs.getRegion(), ServerRegion.DEFAULT);
-    clientProperties.setRegion(region);
+  private void applyClientConfiguration(ClientConfiguration clientConfiguration) {
+    List<ServerEndpoints> endpoints = clientConfiguration.getEndpoints();
+    ServerEndpoints startingEndpoint = endpoints.stream()
+                                                .filter(endpoint -> endpoint.getName().equals(loginPrefs.getEndpoint()))
+                                                .findFirst()
+                                                .orElse(endpoints.getFirst());
 
+    clientProperties.addRegions(clientConfiguration.getRegions());
+    clientProperties.updateFromEndpoint(startingEndpoint);
+
+    String minimumVersion = clientConfiguration.getLatestRelease().getMinimumVersion();
+    if (minimumVersion != null && Version.shouldUpdate(Version.getCurrentVersion(), minimumVersion)) {
+      login.dispose();
+      showClientOutdatedPane(minimumVersion);
+      return;
+    }
+
+    showRegions();
+    environmentComboBox.getItems().addAll(endpoints);
+    environmentComboBox.getSelectionModel().select(startingEndpoint);
+    loginPrefs.endpointProperty()
+              .bind(environmentComboBox.getSelectionModel()
+                                       .selectedItemProperty()
+                                       .map(ServerEndpoints::getName)
+                                       .when(showing));
+
+    // Not when the player cancelled while the config was read, who is choosing something else now
+    if (!loginCancelled && loginPrefs.isRememberMe() && loginPrefs.getRefreshToken() != null) {
+      logIn(loginService.loginWithRefreshToken());
+    }
+  }
+
+  private void initializeRegion() {
     regionComboBox.setConverter(new StringConverter<>() {
       @Override
       public String toString(ServerRegion serverRegion) {
-        return serverRegion == null ? null : i18n.get(serverRegion.getI18nKey());
+        if (serverRegion == null) {
+          return null;
+        }
+        return serverRegion.equals(ServerRegion.DIRECT) ?
+            i18n.get("login.region.direct") :
+            i18n.getOrDefault(serverRegion.name(), "login.region." + serverRegion.id());
       }
 
       @Override
@@ -219,13 +221,23 @@ public class LoginController extends NodeController<Pane> {
         throw new UnsupportedOperationException("Not supported");
       }
     });
-    regionComboBox.getItems().setAll(ServerRegion.values());
-    regionComboBox.getSelectionModel().select(region);
-    regionComboBox.getSelectionModel().selectedItemProperty().subscribe((oldRegion, newRegion) -> {
-      loginPrefs.setRegion(newRegion);
-      clientProperties.setRegion(newRegion);
+    showRegions();
+    regionComboBox.getSelectionModel().selectedItemProperty().subscribe((_, newRegion) -> {
+      if (newRegion == null) {
+        return;
+      }
+      loginPrefs.setRegion(newRegion.id());
+      clientProperties.selectRegion(newRegion.id());
       populateEndpointFields();
     });
+  }
+
+  private void showRegions() {
+    ServerRegion selectedRegion = clientProperties.getRegion();
+    List<ServerRegion> regions = new ArrayList<>(clientProperties.getRegions());
+    regions.addFirst(ServerRegion.DIRECT);
+    regionComboBox.getItems().setAll(regions);
+    regionComboBox.getSelectionModel().select(selectedRegion);
   }
 
   private void showClientOutdatedPane(String minimumVersion) {
@@ -260,42 +272,40 @@ public class LoginController extends NodeController<Pane> {
   }
 
   public void onDownloadUpdateButtonClicked() {
-    downloadUpdateButton.setOnAction(event -> {
-    });
+    downloadUpdateButton.setDisable(true);
     log.info("Downloading update");
     updateInfoFuture
-        .thenAccept(updateInfo -> {
+        .thenCompose(updateInfo -> {
           DownloadUpdateTask downloadUpdateTask = clientUpdateService.downloadAndInstallInBackground(updateInfo);
 
-          if (downloadUpdateTask != null) {
-            downloadUpdateButton.textProperty()
-                .bind(downloadUpdateTask.progressProperty().map(progress -> progress.doubleValue() < 0 ?
-                    i18n.get("login.button.downloadPreparing") :
-                    i18n.get("login.button.downloadProgress", progress)));
-          }
-        });
+          downloadUpdateButton.textProperty()
+              .bind(downloadUpdateTask.progressProperty().map(progress -> progress.doubleValue() < 0 ?
+                  i18n.get("login.button.downloadPreparing") :
+                  i18n.get("login.button.downloadProgress", progress)));
+          return downloadUpdateTask.getFuture();
+        })
+        .exceptionallyAsync(throwable -> {
+          // Without the update there is no way past this screen, so the player can try again
+          log.warn("Could not download the required update", throwable);
+          downloadUpdateButton.textProperty().unbind();
+          downloadUpdateButton.setText(i18n.get("login.button.downloadUpdate"));
+          downloadUpdateButton.setDisable(false);
+          return null;
+        }, fxApplicationThreadExecutor);
   }
 
   public void onLoginButtonClicked() {
-    if (loginFuture != null && !loginFuture.isDone()) {
+    if (!login.isDisposed()) {
       return;
     }
 
-    if (!initializeFuture.isDone()) {
-      // The config may take as long as its limits allow; the window has to stay usable meanwhile.
-      showLoginProgress();
-      loginFuture = initializeFuture.thenRunAsync(() -> {
-        if (!initializedToOtherPane) {
-          startLogin();
-        }
-      }, fxApplicationThreadExecutor);
-      return;
-    }
-    startLogin();
+    // The config may take as long as its limits allow; the window has to stay usable meanwhile.
+    logIn(Mono.fromFuture(initializeFuture, true)
+              .publishOn(fxApplicationThreadExecutor.asScheduler())
+              .then(Mono.defer(this::logInWithDevice)));
   }
 
-  private void startLogin() {
-
+  private Mono<Void> logInWithDevice() {
     clientProperties.getUser()
         .setBaseUrl(userUrlField.getText());
 
@@ -306,23 +316,31 @@ public class LoginController extends NodeController<Pane> {
     clientProperties.getApi().setBaseUrl(apiBaseUrlField.getText());
     clientProperties.getOauth().setBaseUrl(oauthBaseUrlField.getText());
 
-    showLoginProgress();
+    return loginService.startDeviceLogin()
+                       .publishOn(fxApplicationThreadExecutor.asScheduler())
+                       .doOnNext(this::showDeviceCode)
+                       .publishOn(Schedulers.boundedElastic())
+                       .flatMap(deviceCode -> {
+                         try {
+                           platformService.showDocument(deviceCode.verificationUriComplete());
+                         } catch (RuntimeException e) {
+                           log.warn("Could not open the device authorization page; displaying the fallback UI", e);
+                         }
+                         return loginService.login(deviceCode);
+                       });
+  }
 
-    loginFuture = loginService.startDeviceLogin()
-        .toFuture()
-        .thenApplyAsync(deviceCode -> {
-          showDeviceCode(deviceCode);
-          return deviceCode;
-        }, fxApplicationThreadExecutor)
-        .thenComposeAsync(deviceCode -> {
-          try {
-            platformService.showDocument(deviceCode.verificationUriComplete());
-          } catch (RuntimeException e) {
-            log.warn("Could not open the device authorization page; displaying the fallback UI", e);
-          }
-          return loginService.login(deviceCode).toFuture();
-        })
-        .exceptionally(throwable -> onLoginFailed(ConcurrentUtil.unwrapIfCompletionException(throwable)));
+  /** Starts a login in place of the one under way, which may still be waiting for the client config. */
+  private void logIn(Mono<Void> newLogin) {
+    login.dispose();
+    showLoginProgress();
+    login = newLogin.subscribe(null, this::onLoginFailed);
+  }
+
+  public void onCancelLoginButtonClicked() {
+    loginCancelled = true;
+    login.dispose();
+    showLoginForm();
   }
 
   public void onCopyUserCodeButtonClicked() {
@@ -342,10 +360,10 @@ public class LoginController extends NodeController<Pane> {
     deviceCodePane.setVisible(true);
   }
 
-  private Void onLoginFailed(Throwable throwable) {
+  private void onLoginFailed(Throwable throwable) {
     if (loginService.getOwnUser() != null && loginService.getOwnPlayer() != null) {
       log.info("Previous login request failed but user is already logged in", throwable);
-      return null;
+      return;
     }
 
     if (throwable instanceof SocketTimeoutException) {
@@ -363,20 +381,6 @@ public class LoginController extends NodeController<Pane> {
     }
 
     showLoginForm();
-    return null;
-  }
-
-  private void loginWithToken() {
-    showLoginProgress();
-    loginService.loginWithRefreshToken().toFuture()
-        .exceptionally(throwable -> {
-          throwable = ConcurrentUtil.unwrapIfCompletionException(throwable);
-          onLoginFailed(throwable);
-          showLoginForm();
-
-          log.error("Could not log in with refresh token", throwable);
-          return null;
-        });
   }
 
   private void showLoginForm() {

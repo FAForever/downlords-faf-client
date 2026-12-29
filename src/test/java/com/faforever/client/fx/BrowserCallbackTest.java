@@ -3,7 +3,6 @@ package com.faforever.client.fx;
 import com.faforever.client.chat.UrlPreviewResolver;
 import com.faforever.client.clan.ClanService;
 import com.faforever.client.config.ClientProperties;
-import com.faforever.client.config.ServerRegion;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.main.event.ShowReplayEvent;
 import com.faforever.client.navigation.NavigationHandler;
@@ -57,9 +56,9 @@ public class BrowserCallbackTest extends PlatformTest {
   @Test
   public void testOpenReplayUrlOfTheOtherRegion() {
     clientProperties.getVault().setReplayDownloadUrlFormat("https://replay.faforever.com/%s");
-    clientProperties.setRegion(ServerRegion.RUSSIA);
+    clientProperties.selectRegion("ru");
     instance.openUrl("https://replay.faforever.com/12");
-    clientProperties.setRegion(ServerRegion.DEFAULT);
+    clientProperties.selectRegion("");
     instance.openUrl("https://replay.ru.faforever.com/12");
 
     verify(navigationHandler, times(2)).navigateTo(any(ShowReplayEvent.class));

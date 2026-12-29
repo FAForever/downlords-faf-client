@@ -243,6 +243,11 @@ public class TokenRetriever implements InitializingBean {
 
   public void invalidateToken() {
     refreshTokenValue.set(null);
+    invalidateAccessToken();
+  }
+
+  /** The next login gets a new access token. The saved sign-in stays. */
+  public void invalidateAccessToken() {
     invalidateSink.emitNext(0L, EmitFailureHandler.busyLooping(Duration.ofMillis(100)));
   }
 

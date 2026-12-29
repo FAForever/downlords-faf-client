@@ -45,6 +45,7 @@ public class CoturnServiceTest extends ServiceTest {
   @BeforeEach
   public void setUp() throws Exception {
     MapperSetup.injectMappers(iceServerMapper);
+    clientProperties.selectRegion("ru");
     clientProperties.getApi().setBaseUrl("https://api.region.example.com");
   }
 
@@ -86,32 +87,46 @@ public class CoturnServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testGetIceSessionKeepsTheEndpointsOwnRelayBesideThePreferredOnes() {
+  public void testGetIceSessionKeepsTheRegionsOwnRelayBesideThePreferredOnes() {
     forgedAlliancePrefs.getPreferredCoturnIds().add("1");
 
-    CoturnServer endpointRelay = coturnServer("turn.region.example.com");
+    CoturnServer regionRelay = coturnServer("turn.region.example.com");
     CoturnServer selectedServer = coturnServer("1");
     when(fafApiAccessor.getApiObject(any(), any())).thenReturn(Mono.just(
-        new IceSession("someSessionId", false, List.of(endpointRelay, coturnServer("0"), selectedServer))));
+        new IceSession("someSessionId", false, List.of(regionRelay, coturnServer("0"), selectedServer))));
 
     StepVerifier.create(instance.getIceSession(123))
-                .assertNext(session -> assertThat(session.servers(), contains(endpointRelay, selectedServer)))
+                .assertNext(session -> assertThat(session.servers(), contains(regionRelay, selectedServer)))
                 .verifyComplete();
 
     verify(fafApiAccessor).getApiObject(endsWith("123"), eq(IceSession.class));
   }
 
   @Test
-  public void testGetIceSessionOutdatedPreferenceKeepsAllBesideTheEndpointsOwnRelay() {
-    forgedAlliancePrefs.getPreferredCoturnIds().add("gone");
+  public void testGetIceSessionOnlyHasThePreferredOnesWithoutARegion() {
+    clientProperties.selectRegion("");
+    forgedAlliancePrefs.getPreferredCoturnIds().add("1");
 
-    CoturnServer endpointRelay = coturnServer("turn.region.example.com");
-    CoturnServer otherServer = coturnServer("0");
-    when(fafApiAccessor.getApiObject(any(), any())).thenReturn(
-        Mono.just(new IceSession("someSessionId", false, List.of(endpointRelay, otherServer))));
+    CoturnServer selectedServer = coturnServer("1");
+    when(fafApiAccessor.getApiObject(any(), any())).thenReturn(Mono.just(
+        new IceSession("someSessionId", false, List.of(coturnServer("turn.region.example.com"), selectedServer))));
 
     StepVerifier.create(instance.getIceSession(123))
-                .assertNext(session -> assertThat(session.servers(), contains(endpointRelay, otherServer)))
+                .assertNext(session -> assertThat(session.servers(), contains(selectedServer)))
+                .verifyComplete();
+  }
+
+  @Test
+  public void testGetIceSessionOutdatedPreferenceKeepsAllBesideTheRegionsOwnRelay() {
+    forgedAlliancePrefs.getPreferredCoturnIds().add("gone");
+
+    CoturnServer regionRelay = coturnServer("turn.region.example.com");
+    CoturnServer otherServer = coturnServer("0");
+    when(fafApiAccessor.getApiObject(any(), any())).thenReturn(
+        Mono.just(new IceSession("someSessionId", false, List.of(regionRelay, otherServer))));
+
+    StepVerifier.create(instance.getIceSession(123))
+                .assertNext(session -> assertThat(session.servers(), contains(regionRelay, otherServer)))
                 .verifyComplete();
 
     verify(fafApiAccessor).getApiObject(endsWith("123"), eq(IceSession.class));
