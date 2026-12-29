@@ -15,10 +15,10 @@ import org.testfx.util.WaitForAsyncUtils;
 import java.util.concurrent.TimeUnit;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 
 public class AudioServiceTest extends ServiceTest {
@@ -36,7 +36,8 @@ public class AudioServiceTest extends ServiceTest {
 
   @BeforeEach
   public void setUp() throws Exception {
-    when(themeService.getThemeFileUrl(any())).thenReturn(
+    // Sounds are loaded lazily, so tests where no sound is played don't use this stub
+    lenient().when(themeService.getThemeFileUrl(any())).thenReturn(
         new ClassPathResource(String.format("/%s", ThemeService.MENTION_SOUND)).getURL());
 
     notificationPrefs.setErrorSoundEnabled(true);
@@ -56,7 +57,7 @@ public class AudioServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testNoSoundsWhenOff() {
+  public void testNoSoundsWhenOff() throws Exception {
     notificationPrefs.setSoundsEnabled(false);
     instance.playChatMentionSound();
     instance.playPrivateMessageSound();
@@ -71,6 +72,17 @@ public class AudioServiceTest extends ServiceTest {
     instance.playMatchFoundSound();
     instance.playInfoNotificationSound();
     verify(audioClipPlayer, never()).playSound(any());
+    verify(themeService, never()).getThemeFileUrl(any());
+  }
+
+  @Test
+  public void testSoundIsLoadedOnlyOnce() throws Exception {
+    instance.playChatMentionSound();
+    WaitForAsyncUtils.sleep(SILENCE_BETWEEN_SOUNDS + 1, TimeUnit.MILLISECONDS);
+    instance.playChatMentionSound();
+
+    verify(themeService, times(1)).getThemeFileUrl(any());
+    verify(audioClipPlayer, times(2)).playSound(any(AudioClip.class));
   }
 
   @Test

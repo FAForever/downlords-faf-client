@@ -60,6 +60,7 @@ public class IceService {
   private final ForgedAlliancePrefs forgedAlliancePrefs;
   private final OperatingSystem operatingSystem;
   private final TaskService taskService;
+  @Lazy
   private final WebClient defaultWebClient;
   private final ObjectFactory<DownloadIceAdapterTask> downloadIceAdapterTaskFactory;
 

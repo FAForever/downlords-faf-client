@@ -16,11 +16,11 @@ import com.faforever.client.ui.StageHolder;
 import javafx.animation.AnimationTimer;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.scene.Scene;
 import javafx.scene.text.Font;
 import javafx.stage.Stage;
 import javafx.stage.WindowEvent;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 import java.io.IOException;
@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -51,7 +52,12 @@ public class FafClientApplication extends Application {
   /** Number of pulses to render before exiting, so the rendering pipeline is part of the training run. */
   private static final int AOT_TRAINING_FRAMES = 5;
 
-  private ConfigurableApplicationContext applicationContext;
+  private volatile ConfigurableApplicationContext applicationContext;
+  /**
+   * The Spring context is started on its own thread so that the window can be prepared on the JavaFX thread at the same
+   * time, instead of only after the context is ready.
+   */
+  private CompletableFuture<ConfigurableApplicationContext> applicationContextFuture;
   private boolean aotTraining;
 
   public static void applicationMain(String[] args) {
@@ -71,9 +77,12 @@ public class FafClientApplication extends Application {
       log.info("Running AOT training, the client exits after the main window has been rendered");
     }
 
-    applicationContext = new SpringApplicationBuilder(Main.class).run(args.toArray(new String[0]));
-
-    Thread.setDefaultUncaughtExceptionHandler(applicationContext.getBean(GlobalExceptionHandler.class));
+    ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
+    applicationContextFuture = CompletableFuture.supplyAsync(() -> Main.springApplication().run(args), runnable -> {
+      Thread thread = new Thread(runnable, "spring-startup");
+      thread.setContextClassLoader(contextClassLoader);
+      thread.start();
+    });
   }
 
   @Override
@@ -84,10 +93,9 @@ public class FafClientApplication extends Application {
         // Must happen before FxStage is configured: it remembers the opacity and restores it once the window is shown
         stage.setOpacity(0);
       }
-      FxStage fxStage = FxStage.configure(stage)
-                               .withSceneFactory(
-                                   parent -> applicationContext.getBean(ThemeService.class).createScene(parent))
-          .apply();
+      // The scene is registered with the ThemeService once the context is ready
+      FxStage fxStage = FxStage.configure(stage).withSceneFactory(Scene::new).apply();
+
 
       if (aotTraining) {
         runAotTraining(fxStage);
@@ -96,10 +104,29 @@ public class FafClientApplication extends Application {
 
       fxStage.getStage().setOnCloseRequest(this::closeMainWindow);
 
-      showMainWindow(fxStage);
+      applicationContextFuture.whenComplete((context, throwable) -> Platform.runLater(() -> {
+        if (throwable != null) {
+          log.error("Unable to start application context", throwable);
+          Platform.exit();
+          return;
+        }
+        onApplicationContextReady(context, fxStage);
+      }));
     } catch (Exception e) {
       log.error("Unable to start", e);
       throw e;
+    }
+  }
+
+  private void onApplicationContextReady(ConfigurableApplicationContext context, FxStage fxStage) {
+    try {
+      applicationContext = context;
+      Thread.setDefaultUncaughtExceptionHandler(context.getBean(GlobalExceptionHandler.class));
+      context.getBean(ThemeService.class).registerScene(fxStage.getStage().getScene());
+      showMainWindow(fxStage);
+    } catch (Exception e) {
+      log.error("Unable to start", e);
+      Platform.exit();
     }
   }
 
@@ -142,7 +169,7 @@ public class FafClientApplication extends Application {
   }
 
   private void closeMainWindow(WindowEvent event) {
-    if (applicationContext.getBean(GameRunner.class).isRunning()) {
+    if (applicationContext != null && applicationContext.getBean(GameRunner.class).isRunning()) {
       I18n i18n = applicationContext.getBean(I18n.class);
       NotificationService notificationService = applicationContext.getBean(NotificationService.class);
       notificationService.addNotification(new ImmediateNotification(i18n.get("exitWarning.title"),
@@ -159,7 +186,9 @@ public class FafClientApplication extends Application {
   @Override
   public void stop() throws Exception {
     log.info("Stopping application");
-    applicationContext.close();
+    if (applicationContext != null) {
+      applicationContext.close();
+    }
     super.stop();
 
     Thread timeoutThread = new Thread(() -> {

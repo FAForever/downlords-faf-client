@@ -13,12 +13,11 @@ import javafx.stage.Popup;
 import javafx.stage.PopupWindow.AnchorLocation;
 import javafx.stage.Screen;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Component;
 
 @RequiredArgsConstructor
 @Component
-public class ToastDisplayer implements InitializingBean {
+public class ToastDisplayer {
   private final UiService uiService;
   private final NotificationPrefs notificationPrefs;
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
@@ -26,9 +25,25 @@ public class ToastDisplayer implements InitializingBean {
   private TransientNotificationsController transientNotificationsController;
   private Popup transientNotificationsPopup;
   private ObservableValue<AnchorDetails> anchorDetails;
+  private volatile boolean initialized;
 
-  @Override
-  public void afterPropertiesSet() {
+  /**
+   * The popup is created on the first notification rather than at bean creation, because loading its FXML is
+   * comparatively expensive and would otherwise delay application startup.
+   */
+  private void initializeIfNeeded() {
+    if (initialized) {
+      return;
+    }
+    synchronized (this) {
+      if (!initialized) {
+        initialize();
+        initialized = true;
+      }
+    }
+  }
+
+  private void initialize() {
     transientNotificationsController = uiService.loadFxml("theme/transient_notifications.fxml");
     transientNotificationsPopup = PopupUtil.createPopup(transientNotificationsController.getRoot());
     transientNotificationsPopup.getScene().getRoot().getStyleClass().add("transient-notification");
@@ -64,6 +79,7 @@ public class ToastDisplayer implements InitializingBean {
   }
 
   public void addNotification(TransientNotification notification) {
+    initializeIfNeeded();
     transientNotificationsController.addNotification(notification);
   }
 

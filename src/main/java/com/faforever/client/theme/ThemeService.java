@@ -334,7 +334,7 @@ public class ThemeService implements InitializingBean, DisposableBean {
   /**
    * Registers a scene against the theme service so it can be updated whenever the theme (or its CSS) changes.
    */
-  private void registerScene(Scene scene) {
+  public void registerScene(Scene scene) {
     scenes.add(scene);
 
     scene.windowProperty().subscribe((oldWindow, newWindow) -> {

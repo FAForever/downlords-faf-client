@@ -3,36 +3,29 @@ package com.faforever.client.os;
 import com.faforever.client.FafClientApplication;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.SystemUtils;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 
 @Configuration
 @Slf4j
 public class OsConfiguration {
 
-  @Profile(FafClientApplication.PROFILE_WINDOWS)
+  /**
+   * Chooses the operating system at runtime rather than through {@code @Profile} bean conditions, because Spring AOT
+   * fixes bean conditions at build time, and the client is built for every OS on a single machine. An OS profile, if
+   * active, still overrides the detected operating system.
+   */
   @Bean
-  public OperatingSystem windows() {
-    return new OsWindows();
-  }
+  public OperatingSystem operatingSystem(Environment environment) {
+    if (environment.matchesProfiles(FafClientApplication.PROFILE_WINDOWS)) {
+      return new OsWindows();
+    } else if (environment.matchesProfiles(FafClientApplication.PROFILE_LINUX)) {
+      return new OsPosix();
+    } else if (environment.matchesProfiles(FafClientApplication.PROFILE_MAC)) {
+      return new OsMac();
+    }
 
-  @Profile(FafClientApplication.PROFILE_LINUX)
-  @Bean
-  public OperatingSystem linux() {
-    return new OsPosix();
-  }
-
-  @Profile(FafClientApplication.PROFILE_MAC)
-  @Bean
-  public OperatingSystem macos() {
-    return new OsMac();
-  }
-
-  @Bean
-  @ConditionalOnMissingBean
-  public OperatingSystem runtimeDetection() {
     if (SystemUtils.IS_OS_WINDOWS) {
       return new OsWindows();
     } else if (SystemUtils.IS_OS_LINUX) {

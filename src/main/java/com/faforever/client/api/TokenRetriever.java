@@ -8,7 +8,6 @@ import com.faforever.client.login.TokenRetrievalException;
 import com.faforever.client.preferences.LoginPrefs;
 import com.faforever.client.util.LogMaskingRegistry;
 import com.faforever.client.util.LogMaskingRegistry.SensitiveValueType;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.nimbusds.jwt.JWTParser;
 import javafx.beans.property.SimpleStringProperty;
@@ -16,6 +15,7 @@ import javafx.beans.property.StringProperty;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.core.OAuth2RefreshToken;
@@ -41,6 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 @RequiredArgsConstructor
 public class TokenRetriever implements InitializingBean {
   private final ClientProperties clientProperties;
+  // Lazy so that the WebClient (Reactor Netty, codecs) is only built on first use instead of during startup
+  @Lazy
   private final WebClient defaultWebClient;
   private final LoginPrefs loginPrefs;
 

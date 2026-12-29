@@ -56,6 +56,7 @@ public class MapGeneratorService implements DisposableBean {
   private final ClientProperties clientProperties;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
   private final DataPrefs dataPrefs;
+  @Lazy
   private final WebClient defaultWebClient;
   private final ObjectFactory<GenerateMapTask> generateMapTaskFactory;
   private final ObjectFactory<DownloadMapGeneratorTask> downloadMapGeneratorTaskFactory;

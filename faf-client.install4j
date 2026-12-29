@@ -65,6 +65,8 @@
 -Dprism.forceGPU=true
 -Djava.library.path=.
 -Dio.netty.allocator.type=unpooled
+# Use the Spring bean definitions generated at build time (processAot) for a faster startup
+-Dspring.aot.enabled=true
 # Needed for getting process handle via reflection
 --add-opens=java.base/java.lang=ALL-UNNAMED</content>
       </vmOptionsFile>

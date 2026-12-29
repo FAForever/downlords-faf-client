@@ -5,6 +5,7 @@ import com.github.jasminb.jsonapi.JSONAPIDocument;
 import com.github.jasminb.jsonapi.ResourceConverter;
 import lombok.RequiredArgsConstructor;
 import org.jetbrains.annotations.NotNull;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.ResolvableType;
 import org.springframework.http.MediaType;
 import org.springframework.http.ReactiveHttpInputMessage;
@@ -18,6 +19,7 @@ import java.io.SequenceInputStream;
 import java.util.List;
 import java.util.Map;
 
+@Lazy
 @Component
 @RequiredArgsConstructor
 public class JsonApiReader implements HttpMessageReader<Object> {

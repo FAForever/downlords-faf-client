@@ -4,6 +4,9 @@ import org.gradle.internal.os.OperatingSystem
 
 plugins {
     alias(libs.plugins.spring.boot)
+    // Spring AOT: generates the bean definitions at build time (processAot) so startup skips component scanning.
+    // Used at runtime when started with -Dspring.aot.enabled=true.
+    alias(libs.plugins.spring.boot.aot)
     alias(libs.plugins.spring.dependency.management)
     alias(libs.plugins.install4j)
     alias(libs.plugins.download)
@@ -62,6 +65,22 @@ javafx {
     if (useJfxFromProperties) {
         println("Using javaFxPlatform from properties $javafxPlatform")
         setPlatform(javafxPlatform)
+    }
+}
+
+// The JavaFX plugin selects the platform specific JavaFX jars through attributes it only sets on the source set
+// classpaths, so the Spring AOT processing classpath needs them as well
+configurations.named("processAotClasspath") {
+    val runtimeClasspathAttributes = configurations.runtimeClasspath.get().attributes
+    attributes {
+        attribute(
+            OperatingSystemFamily.OPERATING_SYSTEM_ATTRIBUTE,
+            runtimeClasspathAttributes.getAttribute(OperatingSystemFamily.OPERATING_SYSTEM_ATTRIBUTE)!!
+        )
+        attribute(
+            MachineArchitecture.ARCHITECTURE_ATTRIBUTE,
+            runtimeClasspathAttributes.getAttribute(MachineArchitecture.ARCHITECTURE_ATTRIBUTE)!!
+        )
     }
 }
 
@@ -157,13 +176,32 @@ testlogger {
     showStandardStreams = false
 }
 
+springBoot {
+    mainClass = "com.faforever.client.Main"
+}
+
 tasks {
     bootJar {
         enabled = false
     }
 
+    processAot {
+        // Spring AOT makes the profiles active at build time permanently active at runtime. Process without any, so
+        // the profiles are still chosen at runtime (application.yml defaults to "prod", developers use "local").
+        // This is only correct while no bean depends on a profile condition, which AOT would evaluate at build time.
+        args("--spring.profiles.active=")
+    }
+
+    processTestAot {
+        // Tests don't run with Spring AOT
+        enabled = false
+    }
+
     jar {
         enabled = true
+        // Ship the Spring AOT generated code and classes with the client (bootJar, which would include them, is disabled)
+        from(sourceSets["aot"].output)
+        from(processAot.flatMap { it.classesOutput })
         manifest {
             attributes(
                 "Main-Class" to "com.faforever.client.Main",
@@ -205,6 +243,10 @@ tasks {
 
     bootRun {
         mainClass = "com.faforever.client.Main"
+        // Run with the Spring AOT generated code like the installed client does; -PspringAot=false runs without it
+        if (findProperty("springAot")?.toString() != "false") {
+            systemProperty("spring.aot.enabled", "true")
+        }
         jvmArgs(
             "-DnativeDir=build/resources/native",
             "-Dprism.forceGPU=true",

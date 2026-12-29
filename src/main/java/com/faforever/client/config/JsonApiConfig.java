@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 
 import static java.lang.Class.forName;
@@ -18,6 +19,7 @@ import static java.lang.Class.forName;
 public class JsonApiConfig {
 
   @Bean
+  @Lazy
   public ResourceConverter resourceConverter(ObjectMapper objectMapper) {
     return new ResourceConverter(objectMapper.copy()
         .setSerializationInclusion(Include.NON_NULL),

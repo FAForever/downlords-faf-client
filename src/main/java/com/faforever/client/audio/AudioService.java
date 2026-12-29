@@ -6,14 +6,19 @@ import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.scene.media.AudioClip;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Lazy
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class AudioService implements InitializingBean {
 
@@ -35,43 +40,22 @@ public class AudioService implements InitializingBean {
 
   private final BooleanProperty playSounds = new SimpleBooleanProperty();
 
-  private AudioClip chatMentionSound;
-  private AudioClip achievementUnlockedSound;
-  private AudioClip errorNotificationSound;
-  private AudioClip infoNotificationSound;
-  private AudioClip warnNotificationSound;
-  private AudioClip privateMessageSound;
-  private AudioClip friendOnlineSound;
-  private AudioClip friendOfflineSound;
-  private AudioClip friendJoinsGameSound;
-  private AudioClip friendPlaysGameSound;
-  private AudioClip playMatchFoundSound;
+  /** Clips are loaded on first use rather than at startup, keyed by their theme-relative path. */
+  private final Map<String, AudioClip> audioClips = new ConcurrentHashMap<>();
 
   private long lastPlayedSoundTime;
 
   @Override
-  public void afterPropertiesSet() throws IOException {
+  public void afterPropertiesSet() {
     playSounds.bind(notificationPrefs.soundsEnabledProperty());
-
-    loadSounds();
   }
 
-  private void loadSounds() throws IOException {
-    achievementUnlockedSound = loadSound(ACHIEVEMENT_UNLOCKED_SOUND);
-    infoNotificationSound = loadSound(NOTIFICATION_INFO_SOUND);
-    errorNotificationSound = loadSound(NOTIFICATION_ERROR_SOUND);
-    warnNotificationSound = loadSound(NOTIFICATION_WARN_SOUND);
-    chatMentionSound = loadSound(MENTION_SOUND);
-    privateMessageSound = loadSound(PRIVATE_MESSAGE_SOUND);
-    friendOnlineSound = loadSound(FRIEND_ONLINE_SOUND);
-    friendOfflineSound = loadSound(FRIEND_OFFLINE_SOUND);
-    friendJoinsGameSound = loadSound(FRIEND_JOINS_GAME_SOUND);
-    friendPlaysGameSound = loadSound(FRIEND_PLAYS_GAME_SOUND);
-    playMatchFoundSound = loadSound(MATCH_FOUND_SOUND);
-  }
-
-  private AudioClip loadSound(String sound) throws IOException {
-    return new AudioClip(themeService.getThemeFileUrl(sound).toString());
+  private AudioClip loadSound(String sound) {
+    try {
+      return new AudioClip(themeService.getThemeFileUrl(sound).toString());
+    } catch (IOException e) {
+      throw new UncheckedIOException("Could not load sound " + sound, e);
+    }
   }
 
 
@@ -79,7 +63,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isMentionSoundEnabled()) {
       return;
     }
-    playSound(chatMentionSound);
+    playSound(MENTION_SOUND);
   }
 
 
@@ -87,7 +71,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isPrivateMessageSoundEnabled()) {
       return;
     }
-    playSound(privateMessageSound);
+    playSound(PRIVATE_MESSAGE_SOUND);
   }
 
 
@@ -95,7 +79,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isInfoSoundEnabled()) {
       return;
     }
-    playSound(infoNotificationSound);
+    playSound(NOTIFICATION_INFO_SOUND);
   }
 
 
@@ -103,7 +87,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isWarnSoundEnabled()) {
       return;
     }
-    playSound(warnNotificationSound);
+    playSound(NOTIFICATION_WARN_SOUND);
   }
 
 
@@ -111,12 +95,12 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isErrorSoundEnabled()) {
       return;
     }
-    playSound(errorNotificationSound);
+    playSound(NOTIFICATION_ERROR_SOUND);
   }
 
 
   public void playAchievementUnlockedSound() {
-    playSound(achievementUnlockedSound);
+    playSound(ACHIEVEMENT_UNLOCKED_SOUND);
   }
 
 
@@ -124,7 +108,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isFriendOnlineSoundEnabled()) {
       return;
     }
-    playSound(friendOnlineSound);
+    playSound(FRIEND_ONLINE_SOUND);
   }
 
 
@@ -132,7 +116,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isFriendOfflineSoundEnabled()) {
       return;
     }
-    playSound(friendOfflineSound);
+    playSound(FRIEND_OFFLINE_SOUND);
   }
 
 
@@ -140,7 +124,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isFriendJoinsGameSoundEnabled()) {
       return;
     }
-    playSound(friendJoinsGameSound);
+    playSound(FRIEND_JOINS_GAME_SOUND);
   }
 
 
@@ -148,7 +132,7 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isFriendPlaysGameSoundEnabled()) {
       return;
     }
-    playSound(friendPlaysGameSound);
+    playSound(FRIEND_PLAYS_GAME_SOUND);
   }
 
 
@@ -156,11 +140,11 @@ public class AudioService implements InitializingBean {
     if (!notificationPrefs.isMatchFoundSoundEnabled()) {
       return;
     }
-    playSound(playMatchFoundSound);
+    playSound(MATCH_FOUND_SOUND);
   }
 
 
-  private void playSound(AudioClip audioClip) {
+  private void playSound(String sound) {
     if (!playSounds.get()) {
       return;
     }
@@ -170,6 +154,14 @@ public class AudioService implements InitializingBean {
       return;
     }
     lastPlayedSoundTime = currentTimeMillis;
+
+    AudioClip audioClip;
+    try {
+      audioClip = audioClips.computeIfAbsent(sound, this::loadSound);
+    } catch (RuntimeException e) {
+      log.warn("Could not load sound `{}`", sound, e);
+      return;
+    }
     audioClipPlayer.playSound(audioClip);
   }
 }

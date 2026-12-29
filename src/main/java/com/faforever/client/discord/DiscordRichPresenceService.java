@@ -10,6 +10,7 @@ import com.faforever.client.discord.ipc.DiscordIpcClient;
 import com.faforever.client.domain.server.GameInfo;
 import com.faforever.client.game.GameRunner;
 import com.faforever.client.os.OperatingSystem;
+import com.faforever.client.os.OsMac;
 import com.faforever.client.os.OsWindows;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.Preferences;
@@ -19,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
-import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.text.MessageFormat;
@@ -27,12 +27,9 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 
-import static com.faforever.client.FafClientApplication.PROFILE_MAC;
-
 @Slf4j
 @Service
 @RequiredArgsConstructor
-@Profile("!" + PROFILE_MAC)
 public class DiscordRichPresenceService implements DisposableBean, InitializingBean {
   private static final String HOSTING = "Hosting";
   private static final String WAITING = "Waiting";
@@ -50,6 +47,11 @@ public class DiscordRichPresenceService implements DisposableBean, InitializingB
 
   @Override
   public void afterPropertiesSet() throws Exception {
+    // Discord integration is not supported on macOS. This is a runtime check rather than a @Profile condition,
+    // because Spring AOT fixes bean conditions at build time.
+    if (operatingSystem instanceof OsMac) {
+      return;
+    }
     String applicationId = clientProperties.getDiscord().getApplicationId();
     if (applicationId == null) {
       return;

@@ -15,7 +15,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import javafx.beans.value.ChangeListener;
 import javafx.beans.value.ObservableValue;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 
@@ -23,11 +22,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.function.Consumer;
 
-import static com.faforever.client.FafClientApplication.PROFILE_MAC;
-
 @Slf4j
 @Component
-@Profile("!" + PROFILE_MAC)
 public class DiscordEventHandler implements DiscordIpcListener {
   /** How long to wait for a game after connecting to the lobby, e.g. when Discord started the client. */
   private static final Duration GAME_TIMEOUT = Duration.ofSeconds(30);
