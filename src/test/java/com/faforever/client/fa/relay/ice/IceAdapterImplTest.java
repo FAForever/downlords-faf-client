@@ -149,13 +149,16 @@ public class IceAdapterImplTest extends ServiceTest {
     lenient().when(builtInNetwork.canReturn()).thenReturn(true);
     lenient().when(builtInNetwork.returnTimeLeft()).thenReturn(Optional.of(Duration.ofMinutes(2)));
     assertFalse(instance.canReturn());
+    lenient().when(builtInNetwork.returnRetryReason()).thenReturn(Optional.of("Nobody answered."));
     assertEquals(Optional.empty(), instance.returnTimeLeft());
+    assertEquals(Optional.empty(), instance.returnRetryReason());
 
     startBuiltIn();
     when(builtInNetwork.returnArguments()).thenReturn(List.of("/nativenet", "/rejoin"));
 
     assertTrue(instance.canReturn());
     assertEquals(Optional.of(Duration.ofMinutes(2)), instance.returnTimeLeft());
+    assertEquals(Optional.of("Nobody answered."), instance.returnRetryReason());
     assertEquals(List.of("/nativenet", "/rejoin"), instance.returnArguments());
 
     instance.stop();

@@ -293,11 +293,14 @@ public class GameRunner implements InitializingBean {
                             }, fxApplicationThreadExecutor)
                             .thenCompose(_ -> process.onExit())
                             .thenCompose(finishedProcess -> {
-                              if (gameKilled || finishedProcess.exitValue() == 0 || !iceAdapter.canReturn()) {
+                              // A return that failed ends the game normally, but it may work the next time
+                              Optional<String> retryReason = iceAdapter.returnRetryReason();
+                              boolean cutOff = finishedProcess.exitValue() != 0 || retryReason.isPresent();
+                              if (gameKilled || !cutOff || !iceAdapter.canReturn()) {
                                 handleTermination(finishedProcess, returned);
                                 return completedFuture(null);
                               }
-                              return holdSeat(finishedProcess, iceAdapter.returnTimeLeft()).thenCompose(
+                              return holdSeat(finishedProcess, iceAdapter.returnTimeLeft(), retryReason).thenCompose(
                                   decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(game)
                                                                               : completedFuture(null));
                             });
@@ -310,10 +313,12 @@ public class GameRunner implements InitializingBean {
   }
 
   /**
-   * Keeps the player's seat in the match the game crashed in, and asks whether to return. Nothing tells the server that
-   * the player left until the seat is given up, the match is over or it no longer waits.
+   * Keeps the player's seat in the match the game crashed in, and asks whether to return, or to try again after a
+   * return that failed. Nothing tells the server that the player left until the seat is given up, the match is over or
+   * it no longer waits.
    */
-  private CompletableFuture<SeatDecision> holdSeat(Process crashedProcess, Optional<Duration> timeLeft) {
+  private CompletableFuture<SeatDecision> holdSeat(Process crashedProcess, Optional<Duration> timeLeft,
+                                                   Optional<String> retryReason) {
     CompletableFuture<SeatDecision> decision = new CompletableFuture<>();
     seatDecision = decision;
     Instant waitsUntil = timeLeft.map(Instant.now()::plus).orElse(null);
@@ -330,10 +335,11 @@ public class GameRunner implements InitializingBean {
       GameInfo match = getRunningGame();
       Subscription matchEnd = watchMatchEnd(decision);
       if (!decision.isDone()) {
-        returnQuestion = new ImmediateNotification(i18n.get("game.return.title"),
-                                                   waitsUntil == null ? i18n.get("game.return.message")
-                                                                      : i18n.get("game.return.messageUntil",
-                                                                                 timeService.asShortTime(waitsUntil)),
+        String title = i18n.get(retryReason.isPresent() ? "game.return.failedTitle" : "game.return.title");
+        String message = waitsUntil == null ? i18n.get("game.return.message")
+                                            : i18n.get("game.return.messageUntil", timeService.asShortTime(waitsUntil));
+        returnQuestion = new ImmediateNotification(title,
+                                                   retryReason.map(reason -> reason + "\n\n" + message).orElse(message),
                                                    WARN,
                                                    List.of(new Action(i18n.get("game.return.return"),
                                                                       this::returnToMatch),

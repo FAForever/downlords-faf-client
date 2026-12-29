@@ -713,6 +713,78 @@ public class GameRunnerTest extends ServiceTest {
     assertSeatGivenUpOnce();
   }
 
+  /** The player returns, but that game isn't let in, says that another try may work and ends normally. */
+  private void failReturn() throws Exception {
+    CompletableFuture<Process> returnedExit = new CompletableFuture<>();
+    Process returned = mockReturnedGame(returnedExit);
+    instance.returnToMatch();
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    when(iceAdapter.returnRetryReason()).thenReturn(Optional.of("Not every player answered."));
+    returnedExit.complete(returned);
+  }
+
+  private List<ImmediateNotification> askedQuestions(int count) {
+    ArgumentCaptor<ImmediateNotification> captor = ArgumentCaptor.forClass(ImmediateNotification.class);
+    verify(notificationService, timeout(WAIT_MILLIS).times(count)).addNotification(captor.capture());
+    return captor.getAllValues();
+  }
+
+  @Test
+  public void aReturnThatMayWorkLaterKeepsTheSeatAndAsksAgainWithTheReason() throws Exception {
+    lenient().when(i18n.get("game.return.message")).thenReturn("still running");
+    crashInMatch(Optional.empty());
+
+    failReturn();
+
+    ImmediateNotification question = askedQuestions(2).getLast();
+    assertSeatHeld();
+    assertEquals("Not every player answered.\n\nstill running", question.text());
+    assertEquals(3, question.actions().size());
+    verify(i18n).get("game.return.failedTitle");
+    verify(notificationService, never()).addImmediateWarnNotification(any(), any());
+
+    question.actions().get(GIVE_UP).run();
+
+    assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void aFailedReturnWithNoTimeLeftEndsTheGameWithTheReason() throws Exception {
+    crashInMatch();
+    Path logFile = Files.writeString(logDirectory.resolve("game_1_1_return1.log"),
+                                     "warning: REJOIN: refused: Not every player answered.\n");
+    when(loggingService.getMostRecentGameLogFile()).thenReturn(Optional.of(logFile));
+    when(iceAdapter.canReturn()).thenReturn(false);
+
+    failReturn();
+
+    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    assertSeatGivenUpOnce();
+    askedQuestions(1);
+    verify(notificationService).addImmediateWarnNotification("game.return.refused", match.getTitle(),
+                                                             "Not every player answered.");
+  }
+
+  @Test
+  public void aCrashDuringTheSecondTryAsksLikeAnyCrash() throws Exception {
+    crashInMatch();
+    failReturn();
+    askedQuestions(2);
+    CompletableFuture<Process> secondExit = new CompletableFuture<>();
+    Process second = mockReturnedGame(secondExit);
+    instance.returnToMatch();
+    verify(second, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    when(iceAdapter.returnRetryReason()).thenReturn(Optional.empty());
+
+    crash(second, secondExit);
+
+    askedQuestions(3);
+    assertSeatHeld();
+    verify(i18n, times(2)).get("game.return.title");
+    verify(i18n).get("game.return.failedTitle");
+    verify(forgedAllianceLaunchService, times(2)).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+  }
+
   @Test
   public void notNowKeepsTheSeatAndThePlayerCanStillReturn() throws Exception {
     Process returned = mockReturnedGame(new CompletableFuture<>());

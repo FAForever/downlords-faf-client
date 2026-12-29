@@ -532,6 +532,11 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   }
 
   @Override
+  public Optional<String> returnRetryReason() {
+    return iceAdapterProxy == builtInNetwork ? builtInNetwork.returnRetryReason() : Optional.empty();
+  }
+
+  @Override
   public List<String> returnArguments() {
     return builtInNetwork.returnArguments();
   }

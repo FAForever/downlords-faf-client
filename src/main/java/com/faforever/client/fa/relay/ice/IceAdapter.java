@@ -39,6 +39,11 @@ public interface IceAdapter {
     return Optional.empty();
   }
 
+  /** Why the last try to go on in the match failed, if another one may work; empty if the game failed otherwise. */
+  default Optional<String> returnRetryReason() {
+    return Optional.empty();
+  }
+
   /**
    * Gets ready for the crashed game to connect again and gives what its command line needs, in place of
    * {@link #gameArguments}, to go on in its match.

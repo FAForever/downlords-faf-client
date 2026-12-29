@@ -116,6 +116,8 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     private Long awaySince;
     // Guarded by lock: whether the next connection is a game that comes back to its match.
     private boolean returning;
+    // Guarded by lock: why the last return failed, if another try may work, else null.
+    private String returnRetryReason;
 
     /** Guarded by lock. A crash on the way back goes on with the same absence. */
     private void gameGone() {
@@ -199,6 +201,13 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     }
   }
 
+  /** The reason the game gave when its return failed in a way that another try may get past. */
+  Optional<String> returnRetryReason() {
+    synchronized (lock) {
+      return Optional.ofNullable(currentStart).map(start -> start.returnRetryReason);
+    }
+  }
+
   /** Guarded by lock. Null without a limit. */
   private static Duration timeLeft(Start start) {
     if (start.awaySince == null || start.returnTimeLeft == null) {
@@ -226,6 +235,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
       start.toGame = Start.newQueue();
       start.gameConnected = false;
       start.returning = true;
+      start.returnRetryReason = null;
 
       List<String> arguments = new ArrayList<>(gameArguments());
       arguments.addAll(List.of("/rejoin", returnPeers(start), start.ownSource, String.valueOf(ANY_GAME_PORT)));
@@ -400,6 +410,11 @@ class BuiltInNetworkProxy implements IceAdapterApi {
         onRejoinOffer(message.getArgs());
         return;
       }
+      if ("RejoinFailed".equals(message.getCommand())) {
+        // For the client alone too
+        onRejoinFailed(message.getArgs());
+        return;
+      }
       if ("GameEnded".equals(message.getCommand())) {
         forgetRejoinOffer();
       }
@@ -453,7 +468,26 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     }
   }
 
-  /** The match is decided: there is nothing to return to. */
+  /**
+   * A game that couldn't get back into its match says so before it closes: 1 if that is for good or 0 if another try may
+   * work, and the reason it shows the player. The time away goes on either way.
+   */
+  private void onRejoinFailed(List<Object> args) {
+    String forGood = args.isEmpty() ? "" : String.valueOf(args.getFirst());
+    String reason = args.size() < 2 ? "" : String.valueOf(args.get(1));
+    log.info("Built-in network: the return failed, for good: {}, reason: {}", forGood, reason);
+    if (!"0".equals(forGood)) {
+      forgetRejoinOffer();
+      return;
+    }
+    synchronized (lock) {
+      if (currentStart != null) {
+        currentStart.returnRetryReason = reason;
+      }
+    }
+  }
+
+  /** There is nothing to return to: the match is decided, or the others don't take this player back. */
   private void forgetRejoinOffer() {
     synchronized (lock) {
       if (currentStart != null) {

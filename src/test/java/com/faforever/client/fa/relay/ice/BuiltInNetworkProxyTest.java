@@ -627,6 +627,66 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     }
   }
 
+  /** The game crashes, is started again and connects, but isn't let back in; its message box stays open. */
+  private void failReturn(Object... args) throws Exception {
+    crashAndLoad();
+    sendFromGame("RejoinFailed", args);
+    String after = "offer %d".formatted(++offers);
+    sendFromGame("After", after);
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("After", List.of(after));
+  }
+
+  @Test
+  public void testAReturnThatMayWorkLaterCanBeTriedAgain() throws Exception {
+    playMatch();
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+
+    failReturn("0", "Not every player answered.");
+
+    assertTrue(instance.canReturn());
+    assertEquals(Optional.of("Not every player answered."), instance.returnRetryReason());
+    verify(callbacks, never()).onGpgNetMessageReceived(eq("RejoinFailed"), any());
+
+    // The second try fails otherwise: the reason was the first one's
+    crashAndLoad();
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+    assertTrue(instance.canReturn());
+  }
+
+  @Test
+  public void testAReturnThatFailedForGoodClosesTheWayBack() throws Exception {
+    playMatch();
+
+    failReturn("1", "A player voted to eject you, so you cannot take your seat back.");
+
+    assertFalse(instance.canReturn());
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+  }
+
+  @Test
+  public void testAFailedReturnThatCantBeReadIsForGood() throws Exception {
+    playMatch();
+
+    failReturn();
+
+    assertFalse(instance.canReturn());
+  }
+
+  @Test
+  public void testTheTimeAwayGoesOnWhileAFailedReturnIsShown() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "3");
+    failReturn("0", "Not every player answered.");
+    assertTrue(instance.canReturn());
+    Duration left = instance.returnTimeLeft().orElseThrow();
+
+    Thread.sleep(LOAD_MILLIS);
+    assertTimeLeft(Duration.ZERO, left.minusMillis(LOAD_MILLIS));
+
+    WaitForAsyncUtils.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS, () -> !instance.canReturn());
+  }
+
   @Test
   public void testTheNextGameKnowsNothingOfTheOneBefore() throws Exception {
     playMatch();
