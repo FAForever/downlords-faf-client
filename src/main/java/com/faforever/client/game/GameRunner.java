@@ -90,6 +90,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.faforever.client.game.KnownFeaturedMod.FAF;
 import static com.faforever.client.game.KnownFeaturedMod.TUTORIALS;
@@ -108,12 +110,18 @@ public class GameRunner implements InitializingBean {
   /** How the wait for a player whose game crashed in a running match ends. */
   private enum SeatDecision {RETURN, GIVE_UP, MATCH_OVER, TOO_LATE}
 
+  /** What starts an online game, also when it goes on in its match after a crash. */
+  private record OnlineGame(GameParameters parameters, int gpgPort, int replayPort) {}
+
   /**
    * The seat in a match without a time limit of its own. The other players' games wait for a lost player for less, and
    * the server holds the match's results back while a player is still in it.
    */
   private static final Duration SEAT_HELD_WITHOUT_LIMIT = Duration.ofMinutes(5);
   private static final Duration SEND_TIME = Duration.ofMillis(250);
+  /** What the game writes to its log once it plays in its match again, or when it can't. */
+  private static final String RETURNED_LOG_LINE = "REJOIN: caught up";
+  private static final Pattern RETURN_REFUSED_PATTERN = Pattern.compile("REJOIN: refused: (.+)");
 
   private final FafServerAccessor fafServerAccessor;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
@@ -256,12 +264,10 @@ public class GameRunner implements InitializingBean {
                                                                                   () -> startIceAdapter(uid));
 
     return CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
-                            .thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
-                            .thenCompose(parameters -> {
-                              int gpgPort = runIceAdapterFuture.join();
-                              Process process = launchOnlineGame(parameters, gpgPort, runReplayServerFuture.join());
-                              return playOnlineGame(process, parameters, gpgPort, false);
-                            })
+                            .thenApply(_ -> new OnlineGame(
+                                gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()),
+                                runIceAdapterFuture.join(), runReplayServerFuture.join()))
+                            .thenCompose(game -> playOnlineGame(launchOnlineGame(game), game, false))
                             .thenRun(() -> offerDesyncReport(uid, playerId))
                             .whenComplete((_, _) -> {
                               iceAdapter.stop();
@@ -276,11 +282,10 @@ public class GameRunner implements InitializingBean {
   }
 
   /** Completes once the player has left the game for good: a game that crashed in a running match can be returned to. */
-  private CompletableFuture<Void> playOnlineGame(Process process, GameParameters gameParameters, int gpgPort,
-                                                 boolean returned) {
+  private CompletableFuture<Void> playOnlineGame(Process process, OnlineGame game, boolean returned) {
     return CompletableFuture.runAsync(() -> {
                               this.process.set(process);
-                              runningGameId.set(gameParameters.uid());
+                              runningGameId.set(game.parameters().uid());
                               matchWaiting.set(false);
                               if (gameKilled) {
                                 process.destroy();
@@ -289,21 +294,19 @@ public class GameRunner implements InitializingBean {
                             .thenCompose(_ -> process.onExit())
                             .thenCompose(finishedProcess -> {
                               if (gameKilled || finishedProcess.exitValue() == 0 || !iceAdapter.canReturn()) {
-                                // A game that wasn't let back into its match ends normally too: nothing to review
-                                handleTermination(finishedProcess, !returned);
+                                handleTermination(finishedProcess, returned);
                                 return completedFuture(null);
                               }
                               return holdSeat(finishedProcess, iceAdapter.returnTimeLeft()).thenCompose(
-                                  decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(gameParameters, gpgPort)
+                                  decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(game)
                                                                               : completedFuture(null));
                             });
   }
 
-  private CompletableFuture<Void> resumeOnlineGame(GameParameters gameParameters, int gpgPort) {
-    return CompletableFuture.supplyAsync(() -> relaunchOnlineGame(gameParameters, gpgPort))
+  private CompletableFuture<Void> resumeOnlineGame(OnlineGame game) {
+    return CompletableFuture.supplyAsync(() -> relaunchOnlineGame(game))
                             .thenCompose(process -> process == null ? completedFuture(null)
-                                                                    : playOnlineGame(process, gameParameters, gpgPort,
-                                                                                     true));
+                                                                    : playOnlineGame(process, game, true));
   }
 
   /**
@@ -583,12 +586,13 @@ public class GameRunner implements InitializingBean {
   }
 
   /** Null if the game couldn't be started, which leaves the match. */
-  private Process relaunchOnlineGame(GameParameters gameParameters, int gpgPort) {
-    log.info("Starting the crashed game again to return to game {}", gameParameters.uid());
+  private Process relaunchOnlineGame(OnlineGame game) {
+    log.info("Starting the crashed game again to return to game {}", game.parameters().uid());
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
     try {
-      return forgedAllianceLaunchService.returnToOnlineGame(gameParameters, gpgPort, iceAdapter.returnArguments());
+      return forgedAllianceLaunchService.returnToOnlineGame(game.parameters(), game.gpgPort(), game.replayPort(),
+                                                            iceAdapter.returnArguments());
     } catch (RuntimeException e) {
       log.error("The crashed game could not be started again", e);
       notificationService.addImmediateErrorNotification(e, "game.start.couldNotStart");
@@ -596,11 +600,12 @@ public class GameRunner implements InitializingBean {
     }
   }
 
-  private Process launchOnlineGame(GameParameters gameParameters, Integer gpgPort, Integer replayPort) {
+  private Process launchOnlineGame(OnlineGame game) {
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
     gameKilled = false;
-    return forgedAllianceLaunchService.launchOnlineGame(gameParameters, gpgPort, replayPort, iceAdapter.gameArguments());
+    return forgedAllianceLaunchService.launchOnlineGame(game.parameters(), game.gpgPort(), game.replayPort(),
+                                                        iceAdapter.gameArguments());
   }
 
   private CompletableFuture<Integer> startIceAdapter(int uid) {
@@ -625,10 +630,10 @@ public class GameRunner implements InitializingBean {
   }
 
   private void handleTermination(Process finishedProcess) {
-    handleTermination(finishedProcess, true);
+    handleTermination(finishedProcess, false);
   }
 
-  private void handleTermination(Process finishedProcess, boolean askForReview) {
+  private void handleTermination(Process finishedProcess, boolean returned) {
     int exitCode = finishedProcess.exitValue();
     Optional<Path> logFilePath = loggingService.getMostRecentGameLogFile();
     Optional<String> logFileContent = finishGameLog(finishedProcess, logFilePath);
@@ -636,9 +641,24 @@ public class GameRunner implements InitializingBean {
     if (!gameKilled) {
       if (exitCode != 0) {
         alertOnBadExit(exitCode, logFilePath, logFileContent);
-      } else if (askForReview && notificationPrefs.isAfterGameReviewEnabled()) {
+      } else if (returned && logFileContent.filter(content -> content.contains(RETURNED_LOG_LINE)).isEmpty()) {
+        // A game that wasn't let back into its match ends normally too
+        notifyReturnFailed(logFileContent.orElse(""));
+      } else if (notificationPrefs.isAfterGameReviewEnabled()) {
         askForGameRate();
       }
+    }
+  }
+
+  /** The game shows its reason only until its window closes. */
+  private void notifyReturnFailed(String logFileContent) {
+    GameInfo match = getRunningGame();
+    String title = match == null ? "" : match.getTitle();
+    Matcher refusal = RETURN_REFUSED_PATTERN.matcher(logFileContent);
+    if (refusal.find()) {
+      notificationService.addImmediateWarnNotification("game.return.refused", title, refusal.group(1));
+    } else {
+      notificationService.addImmediateWarnNotification("game.return.failed", title);
     }
   }
 

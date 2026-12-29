@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 @Lazy
@@ -73,6 +74,7 @@ public class ReplayServer {
 
   public CompletableFuture<Integer> start(int gameId) {
     ReplayMetadata replayInfo = initReplayInfo(gameId);
+    AtomicInteger savedBytes = new AtomicInteger();
 
     return TcpServer.create()
                     .doOnBound(server -> {
@@ -86,6 +88,12 @@ public class ReplayServer {
                       ByteArrayOutputStream replayData = new ByteArrayOutputStream();
                       Flux<byte[]> incomingReplayData = inbound.withConnection(
                           connection -> connection.onDispose(() -> {
+                            // A game that came back after a crash sends the whole match again, unless it wasn't let in
+                            if (replayData.size() < savedBytes.get()) {
+                              log.info("FAF disconnected, the replay saved before the crash is the longer one");
+                              return;
+                            }
+                            savedBytes.set(replayData.size());
                             log.info("FAF disconnected, writing replay data to file");
                             finishReplayInfo(game, replayInfo);
                             try {
@@ -109,7 +117,7 @@ public class ReplayServer {
                                                                                                   .resolver(
                                                                                                       DefaultAddressResolverGroup.INSTANCE)
                                                                                                   .doOnConnected(
-                                                                                                      connection -> this.remoteReplayConnection = connection)
+                                                                                                      this::useRemoteReplayConnection)
                                                                                                   .websocket()
                                                                                                   .uri(url)
                                                                                                   .handle(
@@ -144,6 +152,14 @@ public class ReplayServer {
                     .bind()
                     .map(DisposableServer::port)
                     .toFuture();
+  }
+
+  /** A game that came back after a crash sends its replay anew, so the connection of the crashed one closes. */
+  private void useRemoteReplayConnection(Connection connection) {
+    if (remoteReplayConnection != null) {
+      remoteReplayConnection.dispose();
+    }
+    remoteReplayConnection = connection;
   }
 
   private ReplayMetadata initReplayInfo(int uid) {

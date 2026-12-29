@@ -67,7 +67,7 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
     GameParameters gameParameters = GameParametersBuilder.create().defaultValues().get();
 
     GameLaunchException exception = assertThrows(GameLaunchException.class,
-                                                 () -> instance.returnToOnlineGame(gameParameters, 0,
+                                                 () -> instance.returnToOnlineGame(gameParameters, 0, 0,
                                                                                    List.of("/rejoin")));
 
     assertEquals("game.start.couldNotStart", exception.getI18nKey());

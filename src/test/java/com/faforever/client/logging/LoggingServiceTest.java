@@ -7,6 +7,7 @@ import com.faforever.client.player.PlayerService;
 import com.faforever.client.test.ServiceTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -21,7 +22,7 @@ import static org.mockito.Mockito.when;
 
 public class LoggingServiceTest extends ServiceTest {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*(_return)?)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*(_return\\d+)?)?.log");
   private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
 
   @InjectMocks
@@ -30,6 +31,8 @@ public class LoggingServiceTest extends ServiceTest {
   private OperatingSystem operatingSystem = new OsPosix();
   @Mock
   private PlayerService playerService;
+  @TempDir
+  private Path logDirectory;
 
 
   @BeforeEach
@@ -46,11 +49,15 @@ public class LoggingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testGetNewReturnedGameLogFileKeepsTheCrashedGamesLog() throws Exception {
+  public void testGetNewReturnedGameLogFileKeepsTheCrashedGamesLogs() throws Exception {
     Path logFile = instance.getNewReturnedGameLogFile(7);
 
-    assertEquals("game_1_7_return.log", logFile.getFileName().toString());
+    assertEquals("game_1_7_return1.log", logFile.getFileName().toString());
     assertTrue(GAME_LOG_PATTERN.matcher(logFile.getFileName().toString()).matches());
+
+    when(operatingSystem.getLoggingDirectory()).thenReturn(logDirectory);
+    Files.createFile(instance.getNewReturnedGameLogFile(7));
+    assertEquals("game_1_7_return2.log", instance.getNewReturnedGameLogFile(7).getFileName().toString());
   }
 
   @Test

@@ -53,6 +53,7 @@ import org.instancio.Instancio;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -63,6 +64,8 @@ import reactor.core.publisher.Mono;
 import reactor.test.publisher.TestPublisher;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -173,6 +176,9 @@ public class GameRunnerTest extends ServiceTest {
 
   @Mock
   private EnterPasswordController enterPasswordController;
+
+  @TempDir
+  private Path logDirectory;
 
   private final TestPublisher<NoticeInfo> testNoticePublisher = TestPublisher.create();
 
@@ -513,7 +519,7 @@ public class GameRunnerTest extends ServiceTest {
     lenient().when(returned.pid()).thenReturn(11L);
     lenient().when(returned.onExit()).thenReturn(exitFuture);
     lenient().when(iceAdapter.returnArguments()).thenReturn(List.of("/rejoin"));
-    lenient().when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenReturn(returned);
+    lenient().when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenReturn(returned);
     return returned;
   }
 
@@ -550,7 +556,7 @@ public class GameRunnerTest extends ServiceTest {
     assertSeatHeld();
     assertFalse(launch.isDone());
     assertEquals(3, askedQuestion().actions().size());
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
     Instant waitsUntil = instance.matchWaitsUntilProperty().get();
     Duration timeLeft = Duration.between(Instant.now(), waitsUntil);
     assertTrue(timeLeft.compareTo(TIME_LEFT) <= 0 && timeLeft.compareTo(TIME_LEFT.minusMinutes(1)) > 0);
@@ -624,6 +630,7 @@ public class GameRunnerTest extends ServiceTest {
 
     ArgumentCaptor<GameParameters> parameters = ArgumentCaptor.forClass(GameParameters.class);
     verify(forgedAllianceLaunchService, timeout(WAIT_MILLIS)).returnToOnlineGame(parameters.capture(), eq(GPG_PORT),
+                                                                                 eq(LOCAL_REPLAY_PORT),
                                                                                  eq(List.of("/rejoin")));
     assertEquals(match.getId(), parameters.getValue().uid());
     verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
@@ -640,20 +647,52 @@ public class GameRunnerTest extends ServiceTest {
     assertSeatGivenUpOnce();
   }
 
-  @Test
-  public void aReturnedGameThatEndsIsNotReviewed() throws Exception {
+  /** The player returns, and the game that was started for it ends normally with this in its log. */
+  private void endReturnedGame(String logFileContent) throws Exception {
     notificationPrefs.setAfterGameReviewEnabled(true);
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);
     crashInMatch();
     instance.returnToMatch();
     verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    Path logFile = Files.writeString(logDirectory.resolve("game_1_1_return1.log"), logFileContent);
+    when(loggingService.getMostRecentGameLogFile()).thenReturn(Optional.of(logFile));
 
     returnedExit.complete(returned);
 
     verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
     assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void aRefusedReturnTellsTheGamesReason() throws Exception {
+    endReturnedGame("""
+                    info: REJOIN: screen says connecting
+                    warning: REJOIN: refused: The others went on without you.
+                    info: Exiting
+                    """);
+
+    verify(notificationService).addImmediateWarnNotification("game.return.refused", match.getTitle(),
+                                                             "The others went on without you.");
     verify(notificationService, never()).addNotification(any(PersistentNotification.class));
+  }
+
+  @Test
+  public void aReturnThatFailedWithoutAReasonIsTold() throws Exception {
+    endReturnedGame("info: REJOIN: screen says connecting\n");
+
+    verify(notificationService).addImmediateWarnNotification("game.return.failed", match.getTitle());
+    verify(notificationService, never()).addNotification(any(PersistentNotification.class));
+  }
+
+  @Test
+  public void aReturnedGameThatEndsIsReviewed() throws Exception {
+    endReturnedGame(
+        "info: REJOIN: caught up: recording to beat 900, local client queued to beat 905 (cut at 880)\n");
+
+    verify(i18n).get("game.ended", match.getTitle());
+    verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(notificationService, never()).addImmediateWarnNotification(any(), any());
   }
 
   @Test
@@ -700,7 +739,7 @@ public class GameRunnerTest extends ServiceTest {
 
     launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
@@ -764,7 +803,7 @@ public class GameRunnerTest extends ServiceTest {
     crashInMatch(Optional.of(Duration.ofMillis(200))).get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
 
     assertSeatGivenUpOnce();
-    verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(notificationService, timeout(WAIT_MILLIS)).addNotification(any(PersistentNotification.class));
     verify(i18n).get("game.return.tooLate", match.getTitle());
   }
 
@@ -775,13 +814,13 @@ public class GameRunnerTest extends ServiceTest {
     testNoticePublisher.next(new NoticeInfo("kill", "test"));
 
     assertSeatGivenUpOnce();
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
   public void aKillWhileTheGameStartsAgainStopsIt() throws Exception {
     Process returned = mockReturnedGame(new CompletableFuture<>());
-    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenAnswer(_ -> {
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenAnswer(_ -> {
       testNoticePublisher.next(new NoticeInfo("kill", "test"));
       return returned;
     });
@@ -795,7 +834,7 @@ public class GameRunnerTest extends ServiceTest {
   @Test
   public void aGameThatCantBeStartedAgainGivesTheSeatUp() throws Exception {
     mockReturnedGame(new CompletableFuture<>());
-    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenThrow(
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenThrow(
         new IllegalStateException("no exe"));
     CompletableFuture<Void> launch = crashInMatch();
 
