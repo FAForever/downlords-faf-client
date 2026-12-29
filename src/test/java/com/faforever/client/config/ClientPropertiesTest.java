@@ -8,6 +8,7 @@ import com.faforever.client.mapstruct.UrlMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mapstruct.factory.Mappers;
@@ -84,6 +85,24 @@ public class ClientPropertiesTest {
     String russianAvatar = "https://content.ru.faforever.com/faf/avatars/a%20b.png";
     assertEquals(russianAvatar, instance.inRegion(withSpace).toExternalForm());
     assertEquals(russianAvatar, instance.inRegion(encoded).toExternalForm());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "a[1].png, a%5B1%5D.png",
+      "a%5B1%5D.png, a%5B1%5D.png",
+      "a {b}|c.png, a%20%7Bb%7D%7Cc.png",
+      "100%.png, 100%25.png",
+      "\u00fc.png, %C3%BC.png",
+      "a.png?size=1&x=%20#top, a.png?size=1&x=%20#top",
+  })
+  public void testUrlsWithCharactersAUriDoesNotTakeAreOpenedInTheRegion(
+      String name, String encodedName
+  ) throws Exception {
+    URL url = Mappers.getMapper(UrlMapper.class).map("https://content.faforever.com/faf/avatars/" + name);
+    instance.selectRegion("ru");
+
+    assertEquals("https://content.ru.faforever.com/faf/avatars/" + encodedName, instance.inRegion(url).toExternalForm());
   }
 
   @Test

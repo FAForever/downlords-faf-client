@@ -45,6 +45,7 @@ import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -257,14 +258,13 @@ public class LoginControllerTest extends PlatformTest {
   }
 
   @Test
-  public void testCancelWhileTheBrowserIsOpenAndLogInAgain() {
+  public void testCancelWhileTheBrowserIsOpenAndLogInAgain() throws Exception {
     TestPublisher<Void> firstLogin = TestPublisher.create();
     when(loginService.startDeviceLogin()).thenReturn(Mono.just(DEVICE_CODE));
     when(loginService.login(DEVICE_CODE)).thenReturn(firstLogin.mono()).thenReturn(Mono.empty());
 
     runOnFxThreadAndWait(() -> instance.onLoginButtonClicked());
-    verify(loginService, timeout(5000)).login(DEVICE_CODE);
-    firstLogin.assertSubscribers(1);
+    WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, firstLogin::wasSubscribed);
     assertTrue(instance.deviceCodePane.isVisible());
 
     runOnFxThreadAndWait(() -> instance.onCancelLoginButtonClicked());

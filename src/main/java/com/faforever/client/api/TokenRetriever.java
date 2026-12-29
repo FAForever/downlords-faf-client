@@ -48,8 +48,7 @@ public class TokenRetriever implements InitializingBean {
   private final Flux<Long> invalidateFlux = invalidateSink.asFlux().publish().autoConnect();
   private final StringProperty refreshTokenValue = new SimpleStringProperty();
 
-  private final Mono<OAuth2AccessToken> refreshedTokenMono = Mono.defer(this::refreshAccess)
-                                                                 .cacheInvalidateWhen(this::getExpirationMono);
+  private volatile Mono<OAuth2AccessToken> refreshedTokenMono = cachedAccessToken();
 
   @Override
   public void afterPropertiesSet() throws Exception {
@@ -60,6 +59,10 @@ public class TokenRetriever implements InitializingBean {
               .bind(loginPrefs.rememberMeProperty().flatMap(remember -> remember ? refreshTokenValue : null));
   }
 
+  private Mono<OAuth2AccessToken> cachedAccessToken() {
+    return Mono.defer(this::refreshAccess).cacheInvalidateWhen(this::getExpirationMono);
+  }
+
   private Mono<Void> getExpirationMono(OAuth2AccessToken token) {
     Mono<Long> invalidationMono = invalidateFlux.next();
     Mono<Long> expirationMono = Mono.delay(Duration.between(Instant.now(), token.getExpiresAt()).minusSeconds(30));
@@ -67,7 +70,7 @@ public class TokenRetriever implements InitializingBean {
   }
 
   public Mono<String> getRefreshedTokenValue() {
-    return refreshedTokenMono.map(OAuth2AccessToken::getTokenValue).doOnError(this::onTokenError);
+    return Mono.defer(() -> refreshedTokenMono).map(OAuth2AccessToken::getTokenValue).doOnError(this::onTokenError);
   }
 
   public Mono<String> getRefreshedHmacValue() {
@@ -142,7 +145,7 @@ public class TokenRetriever implements InitializingBean {
   }
 
   public Mono<Void> loginWithRefreshToken() {
-    return refreshedTokenMono.then();
+    return Mono.defer(() -> refreshedTokenMono).then();
   }
 
   private void onTokenError(Throwable throwable) {
@@ -248,6 +251,8 @@ public class TokenRetriever implements InitializingBean {
 
   /** The next login gets a new access token. The saved sign-in stays. */
   public void invalidateAccessToken() {
+    // The signal alone misses a token that is just being handed out, which isn't listening for it yet
+    refreshedTokenMono = cachedAccessToken();
     invalidateSink.emitNext(0L, EmitFailureHandler.busyLooping(Duration.ofMillis(100)));
   }
 

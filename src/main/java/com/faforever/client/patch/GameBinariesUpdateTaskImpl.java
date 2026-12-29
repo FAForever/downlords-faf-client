@@ -59,6 +59,9 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
       "zlibwapi.dll"
   );
 
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int READ_TIMEOUT_MILLIS = 30_000;
+
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
   private final I18n i18n;
   private final PlatformService platformService;
@@ -119,6 +122,8 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
       String fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
       log.debug("Downloading `{}` to `{}`", fafExeUrl, exePath);
       URLConnection urlConnection = URI.create(fafExeUrl).toURL().openConnection();
+      urlConnection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
+      urlConnection.setReadTimeout(READ_TIMEOUT_MILLIS);
       try (InputStream inputStream = urlConnection.getInputStream();
            OutputStream outputStream = Files.newOutputStream(tempFile)) {
         ByteCopier.from(inputStream)

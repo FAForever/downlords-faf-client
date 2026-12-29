@@ -241,6 +241,21 @@ public class TokenRetrieverTest extends ServiceTest {
   }
 
   @Test
+  public void testTokenInvalidatedWhileItIsHandedOutIsNotUsedAgain() throws Exception {
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "second", ACCESS_TOKEN, "old", TOKEN_TYPE, "bearer"));
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "third", ACCESS_TOKEN, "new", TOKEN_TYPE, "bearer"));
+
+    StepVerifier.create(instance.getRefreshedTokenValue().doOnNext(_ -> instance.invalidateAccessToken()))
+                .expectNext("old")
+                .expectComplete()
+                .verify(Duration.ofSeconds(10));
+    StepVerifier.create(instance.getRefreshedTokenValue())
+                .expectNext("new")
+                .expectComplete()
+                .verify(Duration.ofSeconds(10));
+  }
+
+  @Test
   public void testNoToken() {
     instance.invalidateToken();
     StepVerifier.create(instance.getRefreshedTokenValue()).verifyError(NoRefreshTokenException.class);

@@ -8,10 +8,12 @@ import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.web.util.UriUtils;
 
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -21,12 +23,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Data
 @ConfigurationProperties(prefix = "faf-client", ignoreUnknownFields = false)
 public class ClientProperties {
+
+  private static final Pattern NOT_IN_A_PATH = Pattern.compile(
+      "[^\\w\\-.~:/?#@!$&'()*+,;=%]|%(?!\\p{XDigit}{2})");
 
   private String mainWindowTitle = "FAF Client";
   private News news = new News();
@@ -252,11 +258,20 @@ public class ClientProperties {
       return null;
     }
     try {
-      // The database has file names with spaces, which a URI doesn't take
-      return URI.create(inRegion(url.toExternalForm()).replace(" ", "%20")).toURL();
+      return URI.create(encodePath(inRegion(url.toExternalForm()))).toURL();
     } catch (IllegalArgumentException | MalformedURLException e) {
       return url;
     }
+  }
+
+  /** Encodes what a URI doesn't take, such as the spaces in the database's file names, and keeps what is encoded. */
+  private static String encodePath(String address) {
+    int path = address.indexOf('/', address.indexOf("://") + 3);
+    if (path < 0) {
+      return address;
+    }
+    return address.substring(0, path) + NOT_IN_A_PATH.matcher(address.substring(path)).replaceAll(
+        character -> UriUtils.encode(character.group(), StandardCharsets.UTF_8));
   }
 
   private List<String> inRegion(List<String> addresses) {
