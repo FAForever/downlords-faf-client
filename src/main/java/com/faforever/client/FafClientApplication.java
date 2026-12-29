@@ -78,7 +78,8 @@ public class FafClientApplication extends Application {
     }
 
     ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
-    applicationContextFuture = CompletableFuture.supplyAsync(() -> Main.springApplication().run(args), runnable -> {
+    applicationContextFuture = CompletableFuture.supplyAsync(
+        () -> Main.springApplication().run(args.toArray(String[]::new)), runnable -> {
       Thread thread = new Thread(runnable, "spring-startup");
       thread.setContextClassLoader(contextClassLoader);
       thread.start();
