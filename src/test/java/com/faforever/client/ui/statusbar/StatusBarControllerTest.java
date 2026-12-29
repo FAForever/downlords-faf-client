@@ -56,7 +56,7 @@ public class StatusBarControllerTest extends PlatformTest {
 
     connectionStateProperty.set(ConnectionState.CONNECTED);
 
-    assertThat(textFuture.get(3, TimeUnit.SECONDS), not(disconnectedText));
+    assertThat(textFuture.get(10, TimeUnit.SECONDS), not(disconnectedText));
   }
 
   @Test

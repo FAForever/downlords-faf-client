@@ -21,7 +21,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static com.faforever.client.game.KnownFeaturedMod.FAF;
@@ -99,7 +99,7 @@ public class GameUpdaterImplTest extends ServiceTest {
         .thenAnswer(invocation -> CompletableFuture.failedFuture(new ChecksumMismatchException(
             URI.create("http://google.com").toURL(), "asd", "qwe")));
 
-    CompletionException exception = assertThrows(CompletionException.class,
+    ExecutionException exception = assertThrows(ExecutionException.class,
                                                  () -> instance.update(FAF.getTechnicalName(), Map.of(), 0, false)
                                                                .get(15, TimeUnit.SECONDS));
     assertEquals(ChecksumMismatchException.class, exception.getCause().getClass());
