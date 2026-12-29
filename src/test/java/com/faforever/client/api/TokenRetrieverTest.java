@@ -13,6 +13,8 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
@@ -24,9 +26,15 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class TokenRetrieverTest extends ServiceTest {
 
@@ -63,6 +71,14 @@ public class TokenRetrieverTest extends ServiceTest {
   private void prepareTokenResponse(Map<String, String> tokenProperties) throws Exception {
     mockApi.enqueue(new MockResponse().setBody(objectMapper.writeValueAsString(tokenProperties))
         .addHeader("Content-Type", MediaType.APPLICATION_JSON));
+  }
+
+  /** Answers two seconds after the request, so that the session can end in between. */
+  private void prepareLateResponse(int code, Map<String, String> tokenProperties) throws Exception {
+    mockApi.enqueue(new MockResponse().setResponseCode(code)
+                                      .setBody(objectMapper.writeValueAsString(tokenProperties))
+                                      .addHeader("Content-Type", MediaType.APPLICATION_JSON)
+                                      .setHeadersDelay(2, TimeUnit.SECONDS));
   }
 
   private void prepareErrorResponse() {
@@ -253,6 +269,40 @@ public class TokenRetrieverTest extends ServiceTest {
                 .expectNext("new")
                 .expectComplete()
                 .verify(Duration.ofSeconds(10));
+  }
+
+  @Test
+  public void testLateAnswerDoesNotBringALoggedOutSessionBack() throws Exception {
+    prepareLateResponse(200, Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "late", ACCESS_TOKEN, "late", TOKEN_TYPE, "bearer"));
+    CompletableFuture<String> lateToken = instance.getRefreshedTokenValue().toFuture();
+    takeRequestParams();
+
+    instance.invalidateToken();
+
+    ExecutionException exception = assertThrows(ExecutionException.class, () -> lateToken.get(10, TimeUnit.SECONDS));
+    assertInstanceOf(NoRefreshTokenException.class, exception.getCause());
+    assertNull(loginPrefs.getRefreshToken());
+    StepVerifier.create(instance.getRefreshedTokenValue()).verifyError(NoRefreshTokenException.class);
+    assertEquals(1, mockApi.getRequestCount());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {200, 400})
+  public void testLateAnswerDoesNotTouchTheNextSession(int code) throws Exception {
+    prepareLateResponse(code, Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "late", ACCESS_TOKEN, "late", TOKEN_TYPE, "bearer"));
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "second", ACCESS_TOKEN, "device", TOKEN_TYPE, "bearer"));
+    prepareTokenResponse(Map.of(EXPIRES_IN, "3600", REFRESH_TOKEN, "third", ACCESS_TOKEN, "new", TOKEN_TYPE, "bearer"));
+    CompletableFuture<String> lateToken = instance.getRefreshedTokenValue().toFuture();
+    takeRequestParams();
+
+    instance.invalidateToken();
+    instance.loginWithDeviceCode(DEVICE_CODE).block(Duration.ofSeconds(10));
+    takeRequestParams();
+    assertThrows(ExecutionException.class, () -> lateToken.get(10, TimeUnit.SECONDS));
+
+    assertEquals("second", loginPrefs.getRefreshToken());
+    assertEquals("new", instance.getRefreshedTokenValue().block(Duration.ofSeconds(10)));
+    assertEquals("second", takeRequestParams().get(REFRESH_TOKEN));
   }
 
   @Test

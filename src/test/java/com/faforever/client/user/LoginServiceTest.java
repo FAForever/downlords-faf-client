@@ -35,6 +35,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class LoginServiceTest extends ServiceTest {
@@ -132,8 +133,6 @@ public class LoginServiceTest extends ServiceTest {
 
   @Test
   public void testLoginTokenError() throws Exception {
-    when(fafServerAccessor.getConnectionState()).thenReturn(ConnectionState.DISCONNECTED);
-    when(fafServerAccessor.connectAndLogIn()).thenReturn(Mono.just(me));
     FakeTestException testException = new FakeTestException("failed");
     when(tokenRetriever.loginWithDeviceCode(DEVICE_CODE)).thenReturn(Mono.error(testException));
 
@@ -143,6 +142,7 @@ public class LoginServiceTest extends ServiceTest {
     assertNull(instance.getOwnPlayer());
     assertFalse(instance.isLoggedIn());
     verify(tokenRetriever).loginWithDeviceCode(DEVICE_CODE);
+    verify(fafServerAccessor, never()).connectAndLogIn();
   }
 
   @Test
@@ -241,8 +241,6 @@ public class LoginServiceTest extends ServiceTest {
 
   @Test
   public void testLoginHydraTokenError() throws Exception {
-    when(fafServerAccessor.getConnectionState()).thenReturn(ConnectionState.DISCONNECTED);
-    when(fafServerAccessor.connectAndLogIn()).thenReturn(Mono.just(me));
     FakeTestException testException = new FakeTestException("failed");
     when(tokenRetriever.loginWithRefreshToken()).thenReturn(Mono.error(testException));
 
@@ -251,6 +249,7 @@ public class LoginServiceTest extends ServiceTest {
     assertNull(instance.getOwnUser());
     assertFalse(instance.isLoggedIn());
     verify(tokenRetriever).loginWithRefreshToken();
+    verify(fafServerAccessor, never()).connectAndLogIn();
   }
 
   @Test
@@ -301,6 +300,37 @@ public class LoginServiceTest extends ServiceTest {
     assertNull(instance.getOwnUser());
     assertNull(instance.getOwnPlayer());
     verify(fafServerAccessor).disconnect();
+  }
+
+  @Test
+  public void testLobbyLoginIsLookedUpAfterTheTokenLogin() {
+    TestPublisher<Void> tokenLogin = TestPublisher.create();
+    when(fafServerAccessor.getConnectionState()).thenReturn(ConnectionState.DISCONNECTED);
+    when(fafApiAccessor.getMe()).thenReturn(Mono.just(meResult));
+    when(fafServerAccessor.connectAndLogIn()).thenReturn(Mono.just(me));
+    when(tokenRetriever.loginWithDeviceCode(DEVICE_CODE)).thenReturn(tokenLogin.mono());
+
+    instance.login(DEVICE_CODE).subscribe();
+    // Until then another login to the lobby can start or end
+    verify(fafServerAccessor, never()).connectAndLogIn();
+
+    tokenLogin.complete();
+    verify(fafServerAccessor).connectAndLogIn();
+    assertTrue(instance.isLoggedIn());
+  }
+
+  @Test
+  public void testLogOutEndsAReconnectUnderWay() throws Exception {
+    testLogin();
+    TestPublisher<Player> reconnect = TestPublisher.create();
+    when(fafServerAccessor.reconnect()).thenReturn(reconnect.mono());
+
+    instance.reconnectToLobby();
+    reconnect.assertSubscribers(1);
+    instance.logOut();
+
+    reconnect.assertCancelled();
+    verifyNoInteractions(notificationService);
   }
 
   @Test

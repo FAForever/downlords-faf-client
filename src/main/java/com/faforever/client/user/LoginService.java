@@ -19,6 +19,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.function.TupleUtils;
@@ -35,6 +37,7 @@ public class LoginService implements InitializingBean {
   private final ReadOnlyBooleanWrapper loggedIn = new ReadOnlyBooleanWrapper(false);
   private final ReadOnlyObjectWrapper<MeResult> ownUser = new ReadOnlyObjectWrapper<>();
   private final ReadOnlyObjectWrapper<Player> ownPlayer = new ReadOnlyObjectWrapper<>();
+  private final Disposable.Swap lobbyReconnect = Disposables.swap();
 
   private final ClientProperties clientProperties;
   private final FafServerAccessor fafServerAccessor;
@@ -70,7 +73,7 @@ public class LoginService implements InitializingBean {
 
   /** Whatever a cancelled login already has, a token or a connection, must not end up in the next one. */
   private Mono<Void> login(Mono<Void> tokenLogin) {
-    Mono<Tuple2<MeResult, Player>> serviceLogin = Mono.zip(loginToApi(), loginToLobbyServer());
+    Mono<Tuple2<MeResult, Player>> serviceLogin = Mono.zip(loginToApi(), Mono.defer(this::loginToLobbyServer));
     return Mono.defer(() -> {
       // The answers and the cancellation come on different threads; the first one decides
       AtomicBoolean decided = new AtomicBoolean();
@@ -126,6 +129,9 @@ public class LoginService implements InitializingBean {
   }
 
   private void endSession() {
+    synchronized (lobbyReconnect) {
+      lobbyReconnect.update(null);
+    }
     fafApiAccessor.reset();
     fafServerAccessor.disconnect();
     ownUser.set(null);
@@ -154,15 +160,17 @@ public class LoginService implements InitializingBean {
   }
 
   public void reconnectToLobby() {
-    fafServerAccessor.reconnect().subscribe(myPlayer -> {
-      if (myPlayer.getId() != Integer.parseInt(getOwnUser().getUserId())) {
-        throw new IllegalStateException("Logged in as unexpected user");
-      }
-    }, throwable -> {
-      log.error("Could not reconnect to server", throwable);
-      notificationService.addImmediateErrorNotification(throwable, "login.failed");
-      logOut();
-    });
+    synchronized (lobbyReconnect) {
+      lobbyReconnect.update(fafServerAccessor.reconnect().subscribe(myPlayer -> {
+        if (myPlayer.getId() != Integer.parseInt(getOwnUser().getUserId())) {
+          throw new IllegalStateException("Logged in as unexpected user");
+        }
+      }, throwable -> {
+        log.error("Could not reconnect to server", throwable);
+        notificationService.addImmediateErrorNotification(throwable, "login.failed");
+        logOut();
+      }));
+    }
   }
 
   public boolean isLoggedIn() {

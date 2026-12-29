@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -34,7 +35,9 @@ import reactor.util.retry.Retry;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 @Component
 @Slf4j
@@ -70,7 +73,11 @@ public class TokenRetriever implements InitializingBean {
   }
 
   public Mono<String> getRefreshedTokenValue() {
-    return Mono.defer(() -> refreshedTokenMono).map(OAuth2AccessToken::getTokenValue).doOnError(this::onTokenError);
+    return Mono.defer(() -> {
+      String usedRefreshToken = refreshTokenValue.get();
+      return refreshedTokenMono.map(OAuth2AccessToken::getTokenValue)
+                               .doOnError(throwable -> onTokenError(throwable, usedRefreshToken));
+    });
   }
 
   public Mono<String> getRefreshedHmacValue() {
@@ -148,9 +155,34 @@ public class TokenRetriever implements InitializingBean {
     return Mono.defer(() -> refreshedTokenMono).then();
   }
 
-  private void onTokenError(Throwable throwable) {
+  /** An error of a session that has ended must not end the one after it. */
+  private void onTokenError(Throwable throwable, String usedRefreshToken) {
     log.warn("Could not retrieve token", throwable);
-    invalidateToken();
+    if (dropRefreshToken(usedRefreshToken)) {
+      invalidateAccessToken();
+    }
+  }
+
+  private synchronized boolean dropRefreshToken(String usedRefreshToken) {
+    if (!Objects.equals(usedRefreshToken, refreshTokenValue.get())) {
+      return false;
+    }
+    refreshTokenValue.set(null);
+    return true;
+  }
+
+  private synchronized void setRefreshToken(String refreshToken) {
+    refreshTokenValue.set(refreshToken);
+  }
+
+  /** The answer to a request from before a logout or another login must not bring its session back. */
+  private synchronized void replaceRefreshToken(String usedRefreshToken, String newRefreshToken) {
+    if (!usedRefreshToken.equals(refreshTokenValue.get())) {
+      throw Exceptions.propagate(new NoRefreshTokenException("The session of the refresh token has ended"));
+    }
+    if (newRefreshToken != null) {
+      refreshTokenValue.set(newRefreshToken);
+    }
   }
 
   private Mono<OAuth2AccessToken> refreshAccess() {
@@ -165,10 +197,13 @@ public class TokenRetriever implements InitializingBean {
     map.add("client_id", oauth.getClientId());
     map.add("grant_type", "refresh_token");
 
-    return retrieveToken(map);
+    return retrieveToken(map, newRefreshToken -> replaceRefreshToken(refreshToken, newRefreshToken));
   }
 
-  private Mono<OAuth2AccessToken> retrieveToken(MultiValueMap<String, String> properties) {
+  private Mono<OAuth2AccessToken> retrieveToken(
+      MultiValueMap<String, String> properties,
+      Consumer<String> refreshTokenConsumer
+  ) {
     Mono<OAuth2AccessTokenResponse> responseMono =
         defaultWebClient.post()
                         .uri(String.format("%s/oauth2/token", clientProperties.getOauth().getBaseUrl()))
@@ -185,7 +220,7 @@ public class TokenRetriever implements InitializingBean {
                           return response.body(OAuth2BodyExtractors.oauth2AccessTokenResponse());
                         })
                         .doOnSubscribe(_ -> log.debug("Retrieving OAuth token"));
-    return handleTokenResponse(responseMono, false);
+    return handleTokenResponse(responseMono, refreshTokenConsumer);
   }
 
   /**
@@ -211,18 +246,16 @@ public class TokenRetriever implements InitializingBean {
                           return response.body(OAuth2BodyExtractors.oauth2AccessTokenResponse());
                         })
                         .doOnSubscribe(subscription -> log.debug("Polling for device authorization token"));
-    return handleTokenResponse(responseMono, true);
+    return handleTokenResponse(responseMono, this::setRefreshToken);
   }
 
   private Mono<OAuth2AccessToken> handleTokenResponse(
       Mono<OAuth2AccessTokenResponse> responseMono,
-      boolean clearRefreshTokenWhenMissing
+      Consumer<String> refreshTokenConsumer
   ) {
     return responseMono.doOnNext(tokenResponse -> {
                          OAuth2RefreshToken refreshToken = tokenResponse.getRefreshToken();
-                         if (refreshToken != null || clearRefreshTokenWhenMissing) {
-                           refreshTokenValue.set(refreshToken != null ? refreshToken.getTokenValue() : null);
-                         }
+                         refreshTokenConsumer.accept(refreshToken != null ? refreshToken.getTokenValue() : null);
                        })
                        .map(OAuth2AccessTokenResponse::getAccessToken)
                        .doOnNext(token -> {
@@ -245,7 +278,7 @@ public class TokenRetriever implements InitializingBean {
   }
 
   public void invalidateToken() {
-    refreshTokenValue.set(null);
+    setRefreshToken(null);
     invalidateAccessToken();
   }
 
