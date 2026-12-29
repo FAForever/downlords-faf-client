@@ -106,16 +106,24 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     private Connection gameConnection;
     // Guarded by lock: the JoinGame or ConnectToPeer of each peer by player id, in the order they came.
     private final Map<Integer, PeerMessage> peerMessages = new LinkedHashMap<>();
-    // Guarded by lock: from the game's RejoinOffer, its own command source and those of the players by their id. Null
-    // while the game can't be taken back.
+    // Guarded by lock: from the game's last RejoinOffer, its own command source and those of the players still in the
+    // match by their id. Null while the game can't be taken back.
     private String ownSource;
     private Map<Integer, String> playerSources = Map.of();
     // Guarded by lock: how long the match waits for the player from now on, null without a limit, and since when
-    // (System.nanoTime) the game is away from it, null while it is connected.
+    // (System.nanoTime) the game is away from it, null while it plays.
     private Duration returnTimeLeft;
     private Long awaySince;
     // Guarded by lock: whether the next connection is a game that comes back to its match.
     private boolean returning;
+
+    /** Guarded by lock. A crash on the way back goes on with the same absence. */
+    private void gameGone() {
+      gameConnection = null;
+      if (awaySince == null) {
+        awaySince = System.nanoTime();
+      }
+    }
 
     private static Sinks.Many<byte[]> newQueue() {
       return Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(MAX_QUEUED_MESSAGES));
@@ -212,8 +220,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
       Start start = currentStart;
       if (start.gameConnection != null) {
         start.gameConnection.dispose();
-        start.gameConnection = null;
-        start.awaySince = System.nanoTime();
+        start.gameGone();
       }
       start.toGame.tryEmitComplete();
       start.toGame = Start.newQueue();
@@ -343,8 +350,6 @@ class BuiltInNetworkProxy implements IceAdapterApi {
       toGame = thisStart.toGame;
       if (thisStart.returning) {
         thisStart.returning = false;
-        thisStart.returnTimeLeft = timeLeft(thisStart);
-        thisStart.awaySince = null;
         sendMatchSetup(thisStart);
       }
     }
@@ -359,8 +364,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
                                  .doFinally(_ -> {
                                    synchronized (lock) {
                                      if (thisStart.gameConnection == connection) {
-                                       thisStart.gameConnection = null;
-                                       thisStart.awaySince = System.nanoTime();
+                                       thisStart.gameGone();
                                      }
                                      toGame.tryEmitComplete();
                                    }
@@ -372,9 +376,13 @@ class BuiltInNetworkProxy implements IceAdapterApi {
 
   /** Guarded by lock. A game that comes back reports no lobby states, so it gets everything as it connects. */
   private void sendMatchSetup(Start start) {
-    log.info("Built-in network: the game is back and gets its {} players again", start.peerMessages.size());
+    log.info("Built-in network: the game connects to come back and gets its players again");
     sendLobbySetup();
-    start.peerMessages.values().forEach(message -> emit(start, message.command(), message.frame()));
+    start.peerMessages.forEach((playerId, message) -> {
+      if (start.playerSources.containsKey(playerId)) {
+        emit(start, message.command(), message.frame());
+      }
+    });
   }
 
   /** The connection a handler serves; reactor-netty passes it to the callback at once. */
@@ -407,7 +415,9 @@ class BuiltInNetworkProxy implements IceAdapterApi {
 
   /**
    * The offer: the game's own command source, {@code <player id>=<source>,...} for every player, and the seconds the
-   * match waits for this player in all. 0 is a match without such a limit; older games leave the seconds out.
+   * match waits for this player in all: 0 without such a limit, five minutes if they are missing. The game makes a new
+   * offer when a player has left for good, who is no longer in it, and when it plays again after a return, which ends
+   * the absence. The limit stays that of the first offer.
    */
   private void onRejoinOffer(List<Object> args) {
     String ownSource = args.isEmpty() ? "" : String.valueOf(args.getFirst());
@@ -425,8 +435,16 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     }
     synchronized (lock) {
       if (currentStart != null) {
+        boolean firstOffer = currentStart.ownSource == null;
         currentStart.ownSource = ownSource;
         currentStart.playerSources = playerSources;
+        if (!firstOffer) {
+          currentStart.returnTimeLeft = timeLeft(currentStart);
+          currentStart.awaySince = null;
+          log.info("Built-in network: a new offer for the players {}, time left {}", players,
+                   currentStart.returnTimeLeft);
+          return;
+        }
         Duration limit = Duration.ofSeconds(Long.parseLong(seconds));
         currentStart.returnTimeLeft = limit.isZero() ? null : limit;
         log.info("Built-in network: the game can return after a crash, time limit {} s (0: none)", seconds);

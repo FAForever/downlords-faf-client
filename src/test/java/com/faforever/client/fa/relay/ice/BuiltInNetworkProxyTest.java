@@ -65,6 +65,7 @@ import static org.mockito.Mockito.when;
 public class BuiltInNetworkProxyTest extends ServiceTest {
 
   private static final int WAIT_MILLIS = 5000;
+  private static final int LOAD_MILLIS = 200;
 
   @Mock
   private PlayerService playerService;
@@ -76,6 +77,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   private BuiltInNetworkProxy instance;
   private Socket game;
   private DataInputStream fromClient;
+  private int offers;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -376,7 +378,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
 
   private void offerReturn(Object... args) throws Exception {
     sendFromGame("RejoinOffer", args);
-    String after = "offer " + List.of(args);
+    String after = "offer %d".formatted(++offers);
     sendFromGame("After", after);
     verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("After", List.of(after));
   }
@@ -444,28 +446,82 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     assertEquals(Optional.empty(), instance.returnTimeLeft());
   }
 
+  /** The game crashes, is started again and loads for a while; it doesn't play yet. */
+  private void crashAndLoad() throws Exception {
+    game.close();
+    instance.returnArguments();
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+    Thread.sleep(LOAD_MILLIS);
+  }
+
+  private void assertTimeLeft(Duration atLeast, Duration atMost) {
+    Duration left = instance.returnTimeLeft().orElseThrow();
+    assertTrue(left.compareTo(atLeast) >= 0 && left.compareTo(atMost) <= 0,
+               "%s is not between %s and %s".formatted(left, atLeast, atMost));
+  }
+
   @Test
-  public void testTheTimeAwayCountsOverEveryCrash() throws Exception {
+  public void testTheTimeAwayCountsUntilTheGamePlaysAgain() throws Exception {
+    Duration limit = Duration.ofSeconds(120);
     gameConnected();
     instance.joinGame("host", 3);
     offerReturn("1", "3=0,5=1", "120");
-    Duration left = Duration.ofSeconds(120);
+    assertEquals(Optional.of(limit), instance.returnTimeLeft());
+
+    long crashed = System.nanoTime();
+    crashAndLoad();
+    offerReturn("1", "3=0,5=1", "120");
+    Duration longest = Duration.ofNanos(System.nanoTime() - crashed);
+    Duration left = instance.returnTimeLeft().orElseThrow();
+    assertTimeLeft(limit.minus(longest), limit.minusMillis(LOAD_MILLIS));
+
+    // It plays, which costs nothing
+    Thread.sleep(LOAD_MILLIS);
     assertEquals(Optional.of(left), instance.returnTimeLeft());
 
-    for (int i = 0; i < 2; i++) {
-      instance.returnArguments();
-      Thread.sleep(50);
-      reconnectGame();
-      assertEquals("IceServers", readMessage().getFirst());
-      Duration leftNow = instance.returnTimeLeft().orElseThrow();
-      assertTrue(leftNow.compareTo(left.minusMillis(50)) <= 0);
-      left = leftNow;
-    }
-    Thread.sleep(50);
-    assertEquals(Optional.of(left), instance.returnTimeLeft());
+    // The second time it crashes once more on the way back
+    crashed = System.nanoTime();
+    crashAndLoad();
+    crashAndLoad();
+    offerReturn("1", "3=0,5=1", "120");
+    longest = longest.plusNanos(System.nanoTime() - crashed);
+    assertTimeLeft(limit.minus(longest), limit.minusMillis(3 * LOAD_MILLIS));
+  }
 
-    offerReturn("1", "3=0,5=1", 60);
-    assertEquals(Optional.of(Duration.ofSeconds(60)), instance.returnTimeLeft());
+  @Test
+  public void testAGameThatMakesNoOfferAfterItsReturnIsStillAway() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "1");
+
+    crashAndLoad();
+    WaitForAsyncUtils.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS, () -> !instance.canReturn());
+
+    assertEquals(Optional.of(Duration.ZERO), instance.returnTimeLeft());
+  }
+
+  @Test
+  public void testAnOfferDuringTheMatchKeepsTheTimeLeft() throws Exception {
+    playMatch();
+    offerReturn("1", "3=0,5=1,9=2", "120");
+
+    assertEquals(Optional.of(Duration.ofMinutes(5)), instance.returnTimeLeft());
+  }
+
+  @Test
+  public void testAPlayerWhoIsNotInTheLastOfferIsLeftOut() throws Exception {
+    playMatch();
+    offerReturn("1", "5=1,9=2");
+
+    assertEquals(List.of("/rejoin", "9=2", "1", "0"), rejoinArguments(instance.returnArguments()));
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+    assertEquals("CreateLobby", readMessage().getFirst());
+    assertEquals(List.of("ConnectToPeer", "other", 9, 1), readMessage());
+
+    offerReturn("1", "5=1");
+    assertFalse(instance.canReturn());
   }
 
   @Test
