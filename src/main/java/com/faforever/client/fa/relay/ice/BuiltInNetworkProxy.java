@@ -417,7 +417,8 @@ class BuiltInNetworkProxy implements IceAdapterApi {
    * The offer: the game's own command source, {@code <player id>=<source>,...} for every player, and the seconds the
    * match waits for this player in all: 0 without such a limit, five minutes if they are missing. The game makes a new
    * offer when a player has left for good, who is no longer in it, and when it plays again after a return, which ends
-   * the absence. The limit stays that of the first offer.
+   * the absence. An offer that names this player alone closes the way back: nobody is left whose game could take them
+   * back. The limit stays that of the first offer.
    */
   private void onRejoinOffer(List<Object> args) {
     String ownSource = args.isEmpty() ? "" : String.valueOf(args.getFirst());

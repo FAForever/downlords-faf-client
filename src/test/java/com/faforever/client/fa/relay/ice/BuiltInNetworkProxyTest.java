@@ -547,6 +547,16 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
+  public void testAnOfferForNobodyElseClosesTheWayBack() throws Exception {
+    playMatch();
+    assertTrue(instance.canReturn());
+    offerReturn("1", "5=1", "300");
+
+    assertFalse(instance.canReturn());
+    assertThrows(IllegalStateException.class, instance::returnArguments);
+  }
+
+  @Test
   public void testADecidedMatchIsNotReturnedTo() throws Exception {
     playMatch();
     sendFromGame("GameEnded");
