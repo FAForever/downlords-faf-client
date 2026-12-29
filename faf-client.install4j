@@ -41,7 +41,7 @@
   </files>
   <launchers>
     <launcher name="FAF Client" id="25">
-      <executable name="faf-client" iconSet="true" executableMode="gui" singleInstance="true" checkConsoleParameter="true" dpiAware="true" />
+      <executable name="faf-client" iconSet="true" executableMode="gui" singleInstance="true" dpiAware="true" />
       <splashScreen show="true" width="640" height="400" bitmapFile="./src/media/splash/splash.png" textOverlay="true">
         <text>
           <statusLine x="11" y="378" fontSize="10" fontColor="255,255,255" />
@@ -337,6 +337,19 @@ return console.askOkCancel(message, true);
                   </property>
                 </serializedBean>
                 <condition>Double.parseDouble(System.getProperty("os.version")) &lt; 10.0</condition>
+              </action>
+              <action id="827" beanClass="com.install4j.runtime.beans.actions.misc.RunExecutableAction" actionElevationType="none" rollbackBarrierExitCode="0">
+                <serializedBean>
+                  <property name="arguments" type="array" elementType="string" length="1">
+                    <element index="0">--aot-training</element>
+                  </property>
+                  <property name="executable">
+                    <object class="java.io.File">
+                      <string>${installer:sys.installationDir}/faf-client.exe</string>
+                    </object>
+                  </property>
+                  <property name="wait" type="boolean" value="true" />
+                </serializedBean>
               </action>
             </actions>
             <formComponents>

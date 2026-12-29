@@ -13,6 +13,7 @@ import com.faforever.client.svg.SvgImageLoaderFactory;
 import com.faforever.client.theme.ThemeService;
 import com.faforever.client.theme.UiService;
 import com.faforever.client.ui.StageHolder;
+import javafx.animation.AnimationTimer;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.text.Font;
@@ -25,6 +26,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map.Entry;
@@ -40,8 +42,17 @@ public class FafClientApplication extends Application {
   public static final String PROFILE_WINDOWS = "windows";
   public static final String PROFILE_LINUX = "linux";
   public static final String PROFILE_MAC = "mac";
+  /**
+   * Starts the client, renders the main window once on an invisible stage and exits again. Meant to be passed by the
+   * installer to the launcher so the JVM's AOT cache gets trained on the JavaFX and Spring startup without the user
+   * having to start the client first. No login is attempted and no data is loaded.
+   */
+  public static final String AOT_TRAINING_ARGUMENT = "--aot-training";
+  /** Number of pulses to render before exiting, so the rendering pipeline is part of the training run. */
+  private static final int AOT_TRAINING_FRAMES = 5;
 
   private ConfigurableApplicationContext applicationContext;
+  private boolean aotTraining;
 
   public static void applicationMain(String[] args) {
     launch(args);
@@ -54,8 +65,13 @@ public class FafClientApplication extends Application {
       Font.loadFont(inputStream, 10);
     }
 
-    applicationContext = new SpringApplicationBuilder(Main.class)
-        .run(getParameters().getRaw().toArray(new String[0]));
+    List<String> args = new ArrayList<>(getParameters().getRaw());
+    aotTraining = args.removeIf(AOT_TRAINING_ARGUMENT::equals);
+    if (aotTraining) {
+      log.info("Running AOT training, the client exits after the main window has been rendered");
+    }
+
+    applicationContext = new SpringApplicationBuilder(Main.class).run(args.toArray(new String[0]));
 
     Thread.setDefaultUncaughtExceptionHandler(applicationContext.getBean(GlobalExceptionHandler.class));
   }
@@ -64,10 +80,19 @@ public class FafClientApplication extends Application {
   public void start(Stage stage) {
     try {
       StageHolder.setStage(stage);
+      if (aotTraining) {
+        // Must happen before FxStage is configured: it remembers the opacity and restores it once the window is shown
+        stage.setOpacity(0);
+      }
       FxStage fxStage = FxStage.configure(stage)
                                .withSceneFactory(
                                    parent -> applicationContext.getBean(ThemeService.class).createScene(parent))
           .apply();
+
+      if (aotTraining) {
+        runAotTraining(fxStage);
+        return;
+      }
 
       fxStage.getStage().setOnCloseRequest(this::closeMainWindow);
 
@@ -84,6 +109,36 @@ public class FafClientApplication extends Application {
     MainController controller = uiService.loadFxml("theme/main.fxml");
     controller.setFxStage(fxStage);
     controller.display();
+  }
+
+  /**
+   * Loads the main window like a normal start would, but without logging in or opening a tab, shows it fully
+   * transparent for a few frames and then exits. A normal exit is required for the JVM to write the AOT cache.
+   */
+  private void runAotTraining(FxStage fxStage) {
+    UiService uiService = applicationContext.getBean(UiService.class);
+
+    MainController controller = uiService.loadFxml("theme/main.fxml");
+    controller.setFxStage(fxStage);
+    fxStage.setContent(controller.getRoot());
+
+    Stage stage = fxStage.getStage();
+    stage.setWidth(1280);
+    stage.setHeight(720);
+    stage.show();
+
+    new AnimationTimer() {
+      private int frames;
+
+      @Override
+      public void handle(long now) {
+        if (++frames >= AOT_TRAINING_FRAMES) {
+          stop();
+          log.info("AOT training finished, exiting");
+          Platform.exit();
+        }
+      }
+    }.start();
   }
 
   private void closeMainWindow(WindowEvent event) {
