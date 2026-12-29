@@ -16,8 +16,12 @@ import org.mockito.Spy;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +59,20 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
 
     verify(playerService).getCurrentPlayer();
     verify(loggingService).getNewGameLogFile(gameParameters.uid());
+  }
+
+  @Test
+  public void testReturnToGameOnline() throws Exception {
+    when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
+    GameParameters gameParameters = GameParametersBuilder.create().defaultValues().get();
+
+    GameLaunchException exception = assertThrows(GameLaunchException.class,
+                                                 () -> instance.returnToOnlineGame(gameParameters, 0,
+                                                                                   List.of("/rejoin")));
+
+    assertEquals("game.start.couldNotStart", exception.getI18nKey());
+    verify(loggingService).getNewReturnedGameLogFile(gameParameters.uid());
+    verify(loggingService, never()).getNewGameLogFile(anyInt());
   }
 
   @Test

@@ -1560,6 +1560,11 @@
   -fx-background-color: -card-watched-color;
 }
 
+.waiting-match {
+  -fx-border-color: -fx-box-border -fx-box-border -fx-box-border -warn;
+  -fx-border-width: 1 1 1 4;
+}
+
 /***************** Game Card *****************/
 
 .game-card .lock-icon {

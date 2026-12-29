@@ -21,7 +21,7 @@ import static org.mockito.Mockito.when;
 
 public class LoggingServiceTest extends ServiceTest {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*(_return)?)?.log");
   private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
 
   @InjectMocks
@@ -43,6 +43,14 @@ public class LoggingServiceTest extends ServiceTest {
   @Test
   public void testGetNewLogFile() throws Exception {
     assertTrue(GAME_LOG_PATTERN.matcher(instance.getNewGameLogFile(0).getFileName().toString()).matches());
+  }
+
+  @Test
+  public void testGetNewReturnedGameLogFileKeepsTheCrashedGamesLog() throws Exception {
+    Path logFile = instance.getNewReturnedGameLogFile(7);
+
+    assertEquals("game_1_7_return.log", logFile.getFileName().toString());
+    assertTrue(GAME_LOG_PATTERN.matcher(logFile.getFileName().toString()).matches());
   }
 
   @Test

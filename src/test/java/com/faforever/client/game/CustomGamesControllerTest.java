@@ -48,6 +48,8 @@ public class CustomGamesControllerTest extends PlatformTest {
   private CustomGamesFilterController customGamesFilterController;
   @Mock
   private GameTooltipController gameTooltipController;
+  @Mock
+  private WaitingMatchController waitingMatchController;
   @Spy
   private Preferences preferences;
 
@@ -83,6 +85,9 @@ public class CustomGamesControllerTest extends PlatformTest {
       }
       if (clazz == WatchButtonController.class) {
         return watchButtonController;
+      }
+      if (clazz == WaitingMatchController.class) {
+        return waitingMatchController;
       }
       if (clazz == GameTooltipController.class) {
         return gameTooltipController;

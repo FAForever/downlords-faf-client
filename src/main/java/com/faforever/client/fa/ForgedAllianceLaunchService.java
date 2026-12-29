@@ -54,6 +54,25 @@ public class ForgedAllianceLaunchService {
   }
 
   public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs) {
+    Path logFile = loggingService.getNewGameLogFile(gameParameters.uid());
+
+    return launch(onlineLaunchCommand(gameParameters, gpgPort, networkArgs).localReplayPort(replayPort)
+                                                                           .logFile(logFile)
+                                                                           .build());
+  }
+
+  /**
+   * Starts a crashed online game again, to go on in its match. Its replay isn't sent: the client's replay ended with the
+   * crash, and the match's own replay comes from the other players.
+   */
+  public Process returnToOnlineGame(GameParameters gameParameters, int gpgPort, List<String> networkArgs) {
+    Path logFile = loggingService.getNewReturnedGameLogFile(gameParameters.uid());
+
+    return launch(onlineLaunchCommand(gameParameters, gpgPort, networkArgs).logFile(logFile).build());
+  }
+
+  private LaunchCommandBuilder onlineLaunchCommand(GameParameters gameParameters, int gpgPort,
+                                                   List<String> networkArgs) {
     PlayerInfo currentPlayer = playerService.getCurrentPlayer();
 
     Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(currentPlayer.getLeaderboardRatings()).map(
@@ -62,9 +81,7 @@ public class ForgedAllianceLaunchService {
     double mean = leaderboardRating.map(LeaderboardRating::mean).orElse(0d);
     double deviation = leaderboardRating.map(LeaderboardRating::deviation).orElse(0d);
 
-    int uid = gameParameters.uid();
-
-    LaunchCommandBuilder commandBuilder = defaultLaunchCommand().uid(uid)
+    LaunchCommandBuilder commandBuilder = defaultLaunchCommand().uid(gameParameters.uid())
                                                                 .faction(gameParameters.faction())
                                                                 .mapPosition(gameParameters.mapPosition())
                                                                 .expectedPlayers(gameParameters.expectedPlayers())
@@ -78,16 +95,14 @@ public class ForgedAllianceLaunchService {
                                                                 .mean(mean)
                                                                 .localGpgPort(gpgPort)
                                                                 .networkArgs(networkArgs)
-                                                                .localReplayPort(replayPort)
-                                                                .deviation(deviation)
-                                                                .logFile(loggingService.getNewGameLogFile(uid));
+                                                                .deviation(deviation);
 
     League league = gameParameters.league();
     if (league != null) {
       commandBuilder.division(league.division()).subdivision(league.subDivision());
     }
 
-    return launch(commandBuilder.build());
+    return commandBuilder;
   }
 
 

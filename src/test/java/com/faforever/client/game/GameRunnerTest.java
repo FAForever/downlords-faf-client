@@ -42,7 +42,9 @@ import com.faforever.client.task.TaskService;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.client.theme.UiService;
 import com.faforever.client.ui.StageHolder;
+import com.faforever.client.util.TimeService;
 import com.faforever.commons.lobby.GameLaunchResponse;
+import com.faforever.commons.lobby.GameStatus;
 import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.NoticeInfo;
 import javafx.beans.property.SimpleObjectProperty;
@@ -61,7 +63,11 @@ import reactor.core.publisher.Mono;
 import reactor.test.publisher.TestPublisher;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -91,6 +97,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -151,6 +158,8 @@ public class GameRunnerTest extends ServiceTest {
   private GamePathHandler gamePathHandler;
   @Mock
   private DesyncReportService desyncReportService;
+  @Mock
+  private TimeService timeService;
   @Spy
   private GameMapper gameMapper = Mappers.getMapper(GameMapper.class);
   @Spy
@@ -457,6 +466,359 @@ public class GameRunnerTest extends ServiceTest {
     verify(iceAdapter).stop();
     verify(process).destroy();
     verify(notificationService).addNotification(any(ImmediateNotification.class));
+  }
+
+  private static final int WAIT_MILLIS = 5000;
+  private static final Duration TIME_LEFT = Duration.ofMinutes(4);
+  private static final int RETURN = 0;
+  private static final int NOT_NOW = 1;
+  private static final int GIVE_UP = 2;
+
+  private final GameInfo match = GameInfoBuilder.create()
+                                                .defaultValues()
+                                                .status(GameStatus.PLAYING)
+                                                .teams(Map.of(2, List.of(1), 3, List.of(2)))
+                                                .get();
+
+  /** The game made its offer, runs and crashes; gives the launch, which is done once the player has left for good. */
+  private CompletableFuture<Void> crashInMatch() throws Exception {
+    return crashInMatch(Optional.of(TIME_LEFT));
+  }
+
+  private CompletableFuture<Void> crashInMatch(Optional<Duration> timeLeft) throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    match.setId(gameLaunchResponse.getUid());
+    lenient().when(gameService.observeByUid(anyInt())).thenReturn(ObservableConstant.valueOf(match));
+    lenient().when(iceAdapter.canReturn()).thenReturn(true);
+    lenient().when(iceAdapter.returnTimeLeft()).thenReturn(timeLeft);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    CompletableFuture<Void> launch = instance.startOnlineGame(gameLaunchResponse);
+    crash(process, exitFuture);
+    return launch;
+  }
+
+  private void crash(Process crashing, CompletableFuture<Process> exitFuture) {
+    lenient().when(crashing.exitValue()).thenReturn(-1);
+    lenient().when(crashing.isAlive()).thenReturn(false);
+    exitFuture.complete(crashing);
+  }
+
+  /** The game that comes back, running until the future completes. */
+  private Process mockReturnedGame(CompletableFuture<Process> exitFuture) {
+    Process returned = mock(Process.class);
+    lenient().when(returned.isAlive()).thenReturn(true);
+    lenient().when(returned.pid()).thenReturn(11L);
+    lenient().when(returned.onExit()).thenReturn(exitFuture);
+    lenient().when(iceAdapter.returnArguments()).thenReturn(List.of("/rejoin"));
+    lenient().when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenReturn(returned);
+    return returned;
+  }
+
+  private ImmediateNotification askedQuestion() {
+    ArgumentCaptor<ImmediateNotification> captor = ArgumentCaptor.forClass(ImmediateNotification.class);
+    verify(notificationService).addNotification(captor.capture());
+    return captor.getValue();
+  }
+
+  private void assertSeatHeld() {
+    assertTrue(instance.isRunning());
+    assertTrue(instance.matchWaitingProperty().get());
+    assertNotNull(instance.getRunningGame());
+    verify(fafServerAccessor, never()).notifyGameEnded();
+    verify(iceAdapter, never()).stop();
+    verify(replayServer, never()).stop();
+    verify(desyncReportService, never()).onGameEnded(anyInt());
+  }
+
+  private void assertSeatGivenUpOnce() {
+    assertFalse(instance.isRunning());
+    assertFalse(instance.matchWaitingProperty().get());
+    assertNull(instance.getRunningGame());
+    verify(fafServerAccessor).notifyGameEnded();
+    verify(iceAdapter).stop();
+    verify(replayServer).stop();
+    verify(desyncReportService).onGameEnded(anyInt());
+  }
+
+  @Test
+  public void aCrashInAMatchThatWaitsHoldsTheSeatAndAsks() throws Exception {
+    CompletableFuture<Void> launch = crashInMatch();
+
+    assertSeatHeld();
+    assertFalse(launch.isDone());
+    assertEquals(3, askedQuestion().actions().size());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+    Instant waitsUntil = instance.matchWaitsUntilProperty().get();
+    Duration timeLeft = Duration.between(Instant.now(), waitsUntil);
+    assertTrue(timeLeft.compareTo(TIME_LEFT) <= 0 && timeLeft.compareTo(TIME_LEFT.minusMinutes(1)) > 0);
+    verify(timeService).asShortTime(waitsUntil);
+  }
+
+  @Test
+  public void aMatchWithoutATimeLimitHoldsTheSeatWithoutSayingHowLong() throws Exception {
+    crashInMatch(Optional.empty());
+
+    assertSeatHeld();
+    assertNull(instance.matchWaitsUntilProperty().get());
+    verify(i18n).get("game.return.message");
+  }
+
+  @Test
+  public void aCrashWithNoTimeLeftEndsTheGame() throws Exception {
+    CompletableFuture<Process> returnedExit = new CompletableFuture<>();
+    Process returned = mockReturnedGame(returnedExit);
+    crashInMatch();
+    instance.returnToMatch();
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    when(iceAdapter.canReturn()).thenReturn(false);
+
+    crash(returned, returnedExit);
+
+    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    assertSeatGivenUpOnce();
+    verify(i18n).get(eq("game.crash"), any(), any());
+  }
+
+  @Test
+  public void aCleanExitInAMatchThatCouldBeReturnedToEndsTheGame() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    lenient().when(iceAdapter.canReturn()).thenReturn(true);
+    lenient().when(iceAdapter.returnTimeLeft()).thenReturn(Optional.of(TIME_LEFT));
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    instance.startOnlineGame(gameLaunchResponse);
+    exitFuture.complete(process);
+
+    assertSeatGivenUpOnce();
+    verify(notificationService, never()).addNotification(any(ImmediateNotification.class));
+  }
+
+  @Test
+  public void aCrashWithoutAnOfferEndsTheGameWithTheCrashMessage() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+
+    instance.startOnlineGame(gameLaunchResponse);
+    crash(process, exitFuture);
+
+    assertSeatGivenUpOnce();
+    assertEquals(2, askedQuestion().actions().size());
+    verify(i18n).get(eq("game.crash"), any(), any());
+  }
+
+  @Test
+  public void returnStartsTheGameAgainInTheSameMatch() throws Exception {
+    CompletableFuture<Process> returnedExit = new CompletableFuture<>();
+    Process returned = mockReturnedGame(returnedExit);
+    crashInMatch();
+    ImmediateNotification question = askedQuestion();
+
+    question.actions().get(RETURN).run();
+
+    ArgumentCaptor<GameParameters> parameters = ArgumentCaptor.forClass(GameParameters.class);
+    verify(forgedAllianceLaunchService, timeout(WAIT_MILLIS)).returnToOnlineGame(parameters.capture(), eq(GPG_PORT),
+                                                                                 eq(List.of("/rejoin")));
+    assertEquals(match.getId(), parameters.getValue().uid());
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    verify(notificationService).removeNotification(question);
+    verify(fafServerAccessor, times(2)).setPingIntervalSeconds(5);
+    assertEquals(11L, instance.getRunningProcessId());
+    assertFalse(instance.matchWaitingProperty().get());
+    assertTrue(instance.isRunning());
+    verify(fafServerAccessor, never()).notifyGameEnded();
+    verify(iceAdapter, never()).stop();
+
+    returnedExit.complete(returned);
+
+    assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void aReturnedGameThatCrashesAsksAgain() throws Exception {
+    CompletableFuture<Process> returnedExit = new CompletableFuture<>();
+    Process returned = mockReturnedGame(returnedExit);
+    crashInMatch();
+    instance.returnToMatch();
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+
+    crash(returned, returnedExit);
+
+    verify(notificationService, timeout(WAIT_MILLIS).times(2)).addNotification(any(ImmediateNotification.class));
+    assertSeatHeld();
+
+    instance.giveUpMatch();
+
+    assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void notNowKeepsTheSeatAndThePlayerCanStillReturn() throws Exception {
+    Process returned = mockReturnedGame(new CompletableFuture<>());
+    crashInMatch();
+
+    askedQuestion().actions().get(NOT_NOW).run();
+
+    assertSeatHeld();
+
+    instance.returnToMatch();
+
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    verify(fafServerAccessor, never()).notifyGameEnded();
+  }
+
+  @Test
+  public void givingUpEndsTheGameOnce() throws Exception {
+    CompletableFuture<Void> launch = crashInMatch();
+
+    askedQuestion().actions().get(GIVE_UP).run();
+    instance.giveUpMatch();
+    instance.returnToMatch();
+    instance.onClientClosing();
+
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+    assertSeatGivenUpOnce();
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+  }
+
+  @Test
+  public void closingTheClientGivesTheSeatUpBeforeItReturns() throws Exception {
+    crashInMatch();
+
+    instance.onClientClosing();
+
+    assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void closingTheClientWhileTheGameRunsTellsTheServerNothing() throws Exception {
+    mockStartGameProcess(GameLaunchMessageBuilder.create().defaultValues().get());
+    instance.startOnlineGame(GameLaunchMessageBuilder.create().defaultValues().get());
+
+    instance.onClientClosing();
+
+    assertTrue(instance.isRunning());
+    verify(fafServerAccessor, never()).notifyGameEnded();
+  }
+
+  @Test
+  public void theSeatIsGivenUpWhenTheMatchCloses() throws Exception {
+    crashInMatch();
+    ImmediateNotification question = askedQuestion();
+
+    match.setStatus(GameStatus.CLOSED);
+
+    assertSeatGivenUpOnce();
+    verify(notificationService).removeNotification(question);
+    verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(i18n).get("game.return.matchOver", match.getTitle());
+  }
+
+  @Test
+  public void theSeatIsGivenUpWhenEveryoneElseHasLeft() throws Exception {
+    match.setTeams(Map.of(2, List.of(1), 3, List.of(2, 3)));
+    crashInMatch();
+
+    match.setTeams(Map.of(2, List.of(1), 3, List.of(3)));
+    assertSeatHeld();
+
+    match.setTeams(Map.of(2, List.of(1)));
+    assertSeatGivenUpOnce();
+    verify(i18n).get("game.return.matchOver", match.getTitle());
+  }
+
+  @Test
+  public void aMatchThatIsOverWhenTheGameCrashesIsNotAskedAbout() throws Exception {
+    match.setTeams(Map.of(2, List.of(1)));
+
+    crashInMatch();
+
+    assertSeatGivenUpOnce();
+    verify(notificationService, never()).addNotification(any(ImmediateNotification.class));
+  }
+
+  @Test
+  public void theSeatIsGivenUpAfterAWhile() throws Exception {
+    crashInMatch(Optional.of(Duration.ofMillis(200))).get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+
+    assertSeatGivenUpOnce();
+    verify(notificationService).addNotification(any(PersistentNotification.class));
+    verify(i18n).get("game.return.tooLate", match.getTitle());
+  }
+
+  @Test
+  public void aKillWhileTheMatchWaitsGivesTheSeatUp() throws Exception {
+    crashInMatch();
+
+    testNoticePublisher.next(new NoticeInfo("kill", "test"));
+
+    assertSeatGivenUpOnce();
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyList());
+  }
+
+  @Test
+  public void aKillWhileTheGameStartsAgainStopsIt() throws Exception {
+    Process returned = mockReturnedGame(new CompletableFuture<>());
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenAnswer(_ -> {
+      testNoticePublisher.next(new NoticeInfo("kill", "test"));
+      return returned;
+    });
+    crashInMatch();
+
+    instance.returnToMatch();
+
+    verify(returned, timeout(WAIT_MILLIS)).destroy();
+  }
+
+  @Test
+  public void aGameThatCantBeStartedAgainGivesTheSeatUp() throws Exception {
+    mockReturnedGame(new CompletableFuture<>());
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyList())).thenThrow(
+        new IllegalStateException("no exe"));
+    CompletableFuture<Void> launch = crashInMatch();
+
+    instance.returnToMatch();
+
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+    assertSeatGivenUpOnce();
+    verify(notificationService).addImmediateErrorNotification(any(IllegalStateException.class),
+                                                              eq("game.start.couldNotStart"));
+  }
+
+  @Test
+  public void hostJoinAndSearchWhileAMatchWaitsAskAboutItAgain() throws Exception {
+    crashInMatch();
+    ImmediateNotification question = askedQuestion();
+
+    instance.host(NewGameInfoBuilder.create().defaultValues().get());
+    instance.join(GameInfoBuilder.create().defaultValues().get());
+    instance.startSearchMatchmaker();
+
+    assertSeatHeld();
+    verify(notificationService, times(4)).addNotification(question);
+    verify(notificationService, never()).addImmediateWarnNotification(any());
+    verify(fafServerAccessor, never()).requestHostGame(any());
+    verify(fafServerAccessor, never()).requestJoinGame(anyInt(), any());
+    verify(fafServerAccessor, never()).startSearchMatchmaker();
+  }
+
+  @Test
+  public void aReconnectWhileAMatchWaitsRestoresTheGameSession() throws Exception {
+    SimpleObjectProperty<ConnectionState> connectionState = new SimpleObjectProperty<>(ConnectionState.CONNECTED);
+    when(fafServerAccessor.connectionStateProperty()).thenReturn(connectionState);
+    instance.afterPropertiesSet();
+    crashInMatch();
+
+    connectionState.set(ConnectionState.DISCONNECTED);
+    connectionState.set(ConnectionState.CONNECTED);
+
+    verify(fafServerAccessor).restoreGameSession(match.getId());
   }
 
   @Test

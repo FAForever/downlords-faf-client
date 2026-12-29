@@ -17,7 +17,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 
 import static com.faforever.client.notification.Severity.ERROR;
@@ -40,6 +42,8 @@ public class NotificationService {
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
 
   private final ObservableSet<PersistentNotification> persistentNotifications = synchronizedObservableSet(observableSet(new TreeSet<>()));
+  /** The open dialog of each immediate notification. Only used on the FX thread. */
+  private final Map<ImmediateNotification, Alert<?>> immediateDialogs = new IdentityHashMap<>();
 
   public ObservableSet<PersistentNotification> getPersistentNotifications() {
     return FXCollections.unmodifiableObservableSet(persistentNotifications);
@@ -57,7 +61,12 @@ public class NotificationService {
   public void removeNotification(Notification notification) {
     switch (notification) {
       case PersistentNotification persistentNotification -> persistentNotifications.remove(persistentNotification);
-      case ImmediateNotification _ -> {}
+      case ImmediateNotification immediateNotification -> fxApplicationThreadExecutor.execute(() -> {
+        Alert<?> dialog = immediateDialogs.remove(immediateNotification);
+        if (dialog != null) {
+          dialog.close();
+        }
+      });
       case ServerNotification _ -> {}
       case TransientNotification _ -> {}
     }
@@ -107,6 +116,8 @@ public class NotificationService {
       Alert<?> dialog = new Alert<>(StageHolder.getStage());
 
       controller.setCloseListener(dialog::close);
+      immediateDialogs.put(notification, dialog);
+      dialog.setOnHidden(_ -> immediateDialogs.remove(notification, dialog));
 
       dialog.setContent(controller.getDialogLayout());
       dialog.setAnimation(AlertAnimation.TOP_ANIMATION);

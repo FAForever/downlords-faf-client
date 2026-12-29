@@ -32,7 +32,7 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class LoggingService implements InitializingBean {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*(_return)?)?.log");
   private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
   private static final Pattern JUICE_ICE_ADAPTER_LOG_PATTERN = Pattern.compile("juice-ice-adapter-.*\\.log");
   private static final int NUMBER_GAME_LOGS_STORED = 10;
@@ -74,6 +74,13 @@ public class LoggingService implements InitializingBean {
   }
 
   public Path getNewGameLogFile(int gameUID) {return getNewLogFile(gameUID, GAME_LOG_PATTERN);}
+
+  /** For a game that goes on after a crash, so the log of the crash stays. */
+  public Path getNewReturnedGameLogFile(int gameUID) {
+    Path gameLogFile = getNewGameLogFile(gameUID);
+    return gameLogFile.resolveSibling(gameLogFile.getFileName().toString().replace(".log", "_return.log"));
+  }
+
   public Path getNewReplayLogFile(int gameUID) {return getNewLogFile(gameUID, REPLAY_LOG_PATTERN);}
 
   public Path getNewJuiceIceAdapterLogFile(int gameId) throws IOException {

@@ -68,6 +68,11 @@
                         <Insets bottom="10.0" left="10.0" top="10.0" />
                      </padding>
                               </HBox>
+                      <fx:include source="waiting_match.fxml">
+                          <VBox.margin>
+                              <Insets bottom="10.0" left="10.0" right="10.0"/>
+                          </VBox.margin>
+                      </fx:include>
                       <AnchorPane fx:id="gameViewContainer" maxHeight="1.7976931348623157E308"
                                   maxWidth="1.7976931348623157E308" VBox.vgrow="ALWAYS">
                           <padding>
