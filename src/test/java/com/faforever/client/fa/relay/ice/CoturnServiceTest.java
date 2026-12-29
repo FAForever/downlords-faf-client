@@ -114,6 +114,8 @@ public class CoturnServiceTest extends ServiceTest {
     StepVerifier.create(instance.getIceSession(123))
                 .assertNext(session -> assertThat(session.servers(), contains(selectedServer)))
                 .verifyComplete();
+
+    verify(fafApiAccessor).getApiObject(endsWith("123"), eq(IceSession.class));
   }
 
   @Test
