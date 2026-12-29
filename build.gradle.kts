@@ -193,6 +193,8 @@ tasks {
         useJUnitPlatform()
         dependsOn("fx2jJar")
         systemProperty("junit.jupiter.execution.parallel.enabled", true)
+        systemProperty("junit.jupiter.execution.timeout.default", "2 m")
+        systemProperty("junit.jupiter.execution.timeout.mode", "disabled_on_debug")
         testLogging {
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         }

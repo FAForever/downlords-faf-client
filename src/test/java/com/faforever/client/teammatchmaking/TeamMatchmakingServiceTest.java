@@ -75,6 +75,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static com.faforever.client.notification.Severity.INFO;
 import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
@@ -475,14 +476,14 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinLeaveQueues() {
+  public void testJoinLeaveQueues() throws Exception {
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
     when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
     when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(fafServerAccessor, times(2)).gameMatchmaking(any(), eq(MatchmakerState.START));
     assertThat(success, is(true));
@@ -497,7 +498,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinLeaveQueuesUnselectedQueues() {
+  public void testJoinLeaveQueuesUnselectedQueues() throws Exception {
     matchmakerPrefs.getUnselectedQueueIds().add(1);
     matchmakerPrefs.getUnselectedQueueIds().add(2);
 
@@ -506,7 +507,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(fafServerAccessor, never()).gameMatchmaking(any(), eq(MatchmakerState.START));
     assertThat(success, is(false));
@@ -517,7 +518,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinLeaveQueuesPartyTooBig() {
+  public void testJoinLeaveQueuesPartyTooBig() throws Exception {
     setPartyMembers();
 
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
@@ -525,7 +526,7 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(fafServerAccessor, never()).gameMatchmaking(any(), eq(MatchmakerState.START));
     assertThat(success, is(false));
@@ -536,12 +537,12 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinLeaveQueuesPartyNotOwner() {
+  public void testJoinLeaveQueuesPartyNotOwner() throws Exception {
     instance.getParty().setOwner(null);
 
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(fafServerAccessor, never()).gameMatchmaking(any(), eq(MatchmakerState.START));
     assertThat(success, is(false));
@@ -553,14 +554,14 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinQueuesPartyJoinQueueFails() {
+  public void testJoinQueuesPartyJoinQueueFails() throws Exception {
     matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
 
     when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.error(new Exception()));
     when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.completedFuture(null));
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(notificationService, times(2)).addImmediateErrorNotification(any(), anyString(), anyString());
     verify(fafServerAccessor, never()).gameMatchmaking(any(), eq(MatchmakerState.START));
@@ -568,13 +569,13 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinQueuesFailed() {
+  public void testJoinQueuesFailed() throws Exception {
     MatchmakerQueueInfo queue = new MatchmakerQueueInfo();
     when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
         CompletableFuture.failedFuture(new Exception()));
     when(gameRunner.isRunning()).thenReturn(false);
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(notificationService).addImmediateErrorNotification(any(), anyString());
     verify(fafServerAccessor, never()).gameMatchmaking(queue, MatchmakerState.START);
@@ -582,10 +583,10 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
-  public void testJoinQueueWhileGameRunning() {
+  public void testJoinQueueWhileGameRunning() throws Exception {
     when(gameRunner.isRunning()).thenReturn(true);
 
-    Boolean success = instance.joinQueues().join();
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
 
     verify(notificationService).addImmediateWarnNotification(anyString());
     assertThat(success, is(false));

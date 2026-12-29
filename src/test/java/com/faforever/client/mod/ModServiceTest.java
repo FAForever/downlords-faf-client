@@ -141,7 +141,7 @@ public class ModServiceTest extends PlatformTest {
     doAnswer(invocation -> {
       CompletableTask<?> task = invocation.getArgument(0);
       WaitForAsyncUtils.asyncFx(task);
-      task.getFuture().join();
+      task.getFuture().get(15, TimeUnit.SECONDS);
       return task;
     }).when(taskService).submitTask(any());
 

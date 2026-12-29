@@ -56,8 +56,6 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// A hang fails the test with its stack instead of holding the build until the CI limit.
-@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class BuiltInNetworkProxyTest extends ServiceTest {
 
   private static final int WAIT_MILLIS = 5000;
@@ -410,7 +408,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     // The start either failed while its port opened, or opened it before the stop closed it.
     Throwable failure = failureOf(opening);
     if (failure == null) {
-      assertPortCloses(opening.join());
+      assertPortCloses(opening.get(15, TimeUnit.SECONDS));
     } else {
       assertInstanceOf(IllegalStateException.class, failure);
     }

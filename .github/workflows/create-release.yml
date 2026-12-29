@@ -41,6 +41,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Checks
+        timeout-minutes: 30
         run: xvfb-run --auto-servernum ./gradlew --stacktrace -PjavafxPlatform=linux check
         env:
           JAVA_TOOL_OPTIONS: "-Dprism.verbose=true -Dprism.order=sw"

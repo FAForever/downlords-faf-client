@@ -60,6 +60,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
@@ -144,7 +145,7 @@ public class MapServiceTest extends PlatformTest {
     doAnswer(invocation -> {
       CompletableTask<?> task = invocation.getArgument(0);
       WaitForAsyncUtils.asyncFx(task);
-      task.getFuture().join();
+      task.getFuture().get(15, TimeUnit.SECONDS);
       return task;
     }).when(taskService).submitTask(any());
 

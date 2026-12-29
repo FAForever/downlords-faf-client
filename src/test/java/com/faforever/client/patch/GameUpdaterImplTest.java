@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 
 import static com.faforever.client.game.KnownFeaturedMod.FAF;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,7 +101,7 @@ public class GameUpdaterImplTest extends ServiceTest {
 
     CompletionException exception = assertThrows(CompletionException.class,
                                                  () -> instance.update(FAF.getTechnicalName(), Map.of(), 0, false)
-                                                               .join());
+                                                               .get(15, TimeUnit.SECONDS));
     assertEquals(ChecksumMismatchException.class, exception.getCause().getClass());
     assertFalse(Files.exists(fafDataDirectory.resolve("fa_path.lua")));
     assertFalse(Files.exists(binDirectory.resolve(ForgedAlliancePrefs.INIT_FILE_NAME)));
@@ -110,7 +111,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void nonBaseModUpdateTestEmptyVersions() throws Exception {
     String technicalName = "Test_Mod";
 
-    instance.update(technicalName, Map.of(), 0, false).join();
+    instance.update(technicalName, Map.of(), 0, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(0)));
@@ -125,7 +126,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void nonBaseModUpdateTest() throws Exception {
     String technicalName = "Test_Mod";
 
-    instance.update(technicalName, Map.of("1", 100), 0, false).join();
+    instance.update(technicalName, Map.of("1", 100), 0, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(0)));
@@ -137,10 +138,10 @@ public class GameUpdaterImplTest extends ServiceTest {
   }
 
   @Test
-  public void nonBaseModUpdateWithCacheDirectoryTest() {
+  public void nonBaseModUpdateWithCacheDirectoryTest() throws Exception {
     String technicalName = "Test_Mod";
 
-    instance.update(technicalName, Map.of("1", 100), 0, true).join();
+    instance.update(technicalName, Map.of("1", 100), 0, true).get(15, TimeUnit.SECONDS);
 
     verify(gameBinariesUpdateTaskFactory).getObject();
     verify(taskService).submitTask(gameBinariesUpdateTask);
@@ -156,7 +157,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void nonBaseModUpdateTestWithNulls() throws Exception {
     String technicalName = "Test_Mod";
 
-    instance.update(technicalName, null, null, false).join();
+    instance.update(technicalName, null, null, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(Integer.MAX_VALUE)));
@@ -171,7 +172,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void baseModUpdateTest() throws Exception {
     String technicalName = FAF.getTechnicalName();
 
-    instance.update(technicalName, Map.of(), 0, false).join();
+    instance.update(technicalName, Map.of(), 0, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(0)));
@@ -185,7 +186,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void baseModUpdateWithCacheDirectoryTest() throws Exception {
     String technicalName = FAF.getTechnicalName();
 
-    instance.update(technicalName, Map.of(), 0, true).join();
+    instance.update(technicalName, Map.of(), 0, true).get(15, TimeUnit.SECONDS);
 
     verify(gameBinariesUpdateTaskFactory).getObject();
     verify(taskService).submitTask(gameBinariesUpdateTask);
@@ -200,7 +201,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void baseModUpdateWithSimModsInstalledTest() throws Exception {
     String technicalName = FAF.getTechnicalName();
 
-    instance.update(technicalName, Map.of(), 0, false).join();
+    instance.update(technicalName, Map.of(), 0, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(0)));
@@ -214,7 +215,7 @@ public class GameUpdaterImplTest extends ServiceTest {
   public void baseModUpdateWithSimModsNotInstalledTest() throws Exception {
     String technicalName = FAF.getTechnicalName();
 
-    instance.update(technicalName, Map.of(), 0, false).join();
+    instance.update(technicalName, Map.of(), 0, false).get(15, TimeUnit.SECONDS);
 
     verify(taskService).submitTask(gameBinariesUpdateTask);
     verify(gameBinariesUpdateTask).setVersion(new ComparableVersion(String.valueOf(0)));
@@ -232,7 +233,7 @@ public class GameUpdaterImplTest extends ServiceTest {
     final boolean isForceAffinity = true;
     forgedAlliancePrefs.setForceAffinity(isForceAffinity);
 
-    instance.update(gameType, Map.of(), gameVersion, false).join();
+    instance.update(gameType, Map.of(), gameVersion, false).get(15, TimeUnit.SECONDS);
 
     String content = Files.readString(fafDataDirectory.resolve("fa_path.lua"));
     assertTrue(content.contains("GameType = \"" + gameType + "\""));

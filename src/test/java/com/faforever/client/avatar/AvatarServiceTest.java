@@ -25,6 +25,7 @@ import reactor.core.publisher.Mono;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -77,7 +78,7 @@ public class AvatarServiceTest extends ServiceTest {
   }
 
   @Test
-  public void getAvailableAvatars() {
+  public void getAvailableAvatars() throws Exception {
     when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
 
     com.faforever.commons.api.dto.Avatar avatarDto = new com.faforever.commons.api.dto.Avatar();
@@ -89,7 +90,7 @@ public class AvatarServiceTest extends ServiceTest {
     assignment.setAvatar(avatarDto);
     when(fafApiAccessor.getAll(any())).thenReturn(Flux.just(assignment));
 
-    List<Avatar> result = instance.getAvailableAvatars().join();
+    List<Avatar> result = instance.getAvailableAvatars().get(15, TimeUnit.SECONDS);
 
     assertThat(result, hasSize(1));
     verify(fafApiAccessor).getAll(argThat(ElideMatchers.hasFilter(qBuilder().string("player.id").eq("1"))));

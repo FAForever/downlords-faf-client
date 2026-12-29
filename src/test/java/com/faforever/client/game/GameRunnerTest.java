@@ -213,7 +213,7 @@ public class GameRunnerTest extends ServiceTest {
              .thenReturn(Mono.just(new IceSession("someSessionId", false, List.of())));
     lenient().when(taskService.submitFutureTask(anyString(), simpleTaskCaptor.capture())).thenAnswer(_ -> {
       CompletableFuture<Object> task = simpleTaskCaptor.getValue().get();
-      task.join();
+      task.get(15, TimeUnit.SECONDS);
       return task;
     });
     lenient().when(process.onExit()).thenReturn(new CompletableFuture<>());
