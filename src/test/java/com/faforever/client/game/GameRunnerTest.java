@@ -641,6 +641,22 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void aReturnedGameThatEndsIsNotReviewed() throws Exception {
+    notificationPrefs.setAfterGameReviewEnabled(true);
+    CompletableFuture<Process> returnedExit = new CompletableFuture<>();
+    Process returned = mockReturnedGame(returnedExit);
+    crashInMatch();
+    instance.returnToMatch();
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+
+    returnedExit.complete(returned);
+
+    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    assertSeatGivenUpOnce();
+    verify(notificationService, never()).addNotification(any(PersistentNotification.class));
+  }
+
+  @Test
   public void aReturnedGameThatCrashesAsksAgain() throws Exception {
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);

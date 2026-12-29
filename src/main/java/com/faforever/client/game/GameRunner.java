@@ -260,7 +260,7 @@ public class GameRunner implements InitializingBean {
                             .thenCompose(parameters -> {
                               int gpgPort = runIceAdapterFuture.join();
                               Process process = launchOnlineGame(parameters, gpgPort, runReplayServerFuture.join());
-                              return playOnlineGame(process, parameters, gpgPort);
+                              return playOnlineGame(process, parameters, gpgPort, false);
                             })
                             .thenRun(() -> offerDesyncReport(uid, playerId))
                             .whenComplete((_, _) -> {
@@ -276,7 +276,8 @@ public class GameRunner implements InitializingBean {
   }
 
   /** Completes once the player has left the game for good: a game that crashed in a running match can be returned to. */
-  private CompletableFuture<Void> playOnlineGame(Process process, GameParameters gameParameters, int gpgPort) {
+  private CompletableFuture<Void> playOnlineGame(Process process, GameParameters gameParameters, int gpgPort,
+                                                 boolean returned) {
     return CompletableFuture.runAsync(() -> {
                               this.process.set(process);
                               runningGameId.set(gameParameters.uid());
@@ -288,7 +289,8 @@ public class GameRunner implements InitializingBean {
                             .thenCompose(_ -> process.onExit())
                             .thenCompose(finishedProcess -> {
                               if (gameKilled || finishedProcess.exitValue() == 0 || !iceAdapter.canReturn()) {
-                                handleTermination(finishedProcess);
+                                // A game that wasn't let back into its match ends normally too: nothing to review
+                                handleTermination(finishedProcess, !returned);
                                 return completedFuture(null);
                               }
                               return holdSeat(finishedProcess, iceAdapter.returnTimeLeft()).thenCompose(
@@ -300,7 +302,8 @@ public class GameRunner implements InitializingBean {
   private CompletableFuture<Void> resumeOnlineGame(GameParameters gameParameters, int gpgPort) {
     return CompletableFuture.supplyAsync(() -> relaunchOnlineGame(gameParameters, gpgPort))
                             .thenCompose(process -> process == null ? completedFuture(null)
-                                                                    : playOnlineGame(process, gameParameters, gpgPort));
+                                                                    : playOnlineGame(process, gameParameters, gpgPort,
+                                                                                     true));
   }
 
   /**
@@ -622,6 +625,10 @@ public class GameRunner implements InitializingBean {
   }
 
   private void handleTermination(Process finishedProcess) {
+    handleTermination(finishedProcess, true);
+  }
+
+  private void handleTermination(Process finishedProcess, boolean askForReview) {
     int exitCode = finishedProcess.exitValue();
     Optional<Path> logFilePath = loggingService.getMostRecentGameLogFile();
     Optional<String> logFileContent = finishGameLog(finishedProcess, logFilePath);
@@ -629,7 +636,7 @@ public class GameRunner implements InitializingBean {
     if (!gameKilled) {
       if (exitCode != 0) {
         alertOnBadExit(exitCode, logFilePath, logFileContent);
-      } else if (notificationPrefs.isAfterGameReviewEnabled()) {
+      } else if (askForReview && notificationPrefs.isAfterGameReviewEnabled()) {
         askForGameRate();
       }
     }
