@@ -539,7 +539,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
       log.warn("Built-in network: the game hasn't read its last {} messages; closing GPGNet", MAX_QUEUED_MESSAGES);
       Connection notReading = start.gameConnection;
-      start.gameConnection = null;
+      start.gameGone();
       notReading.dispose();
       return false;
     }

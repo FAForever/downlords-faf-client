@@ -821,6 +821,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   @Test
   public void testAGameThatStopsReadingHasItsConnectionClosed() throws Exception {
     gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "120");
     String bigMessage = "x".repeat(8 * 1024);
     // Far more than the queue and the socket buffers hold together, none of it read.
     int sent = 5 * BuiltInNetworkProxy.MAX_QUEUED_MESSAGES;
@@ -840,6 +842,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
       // Closed with unread data: Windows resets the connection instead of ending it.
     }
     assertTrue(received < (long) sent * bigMessage.length(), "received " + received + " bytes");
+    // The time away runs from here
+    assertTrue(instance.returnTimeLeft().orElseThrow().compareTo(Duration.ofSeconds(120)) < 0);
   }
 
   /** How the start ended: its exception as thrown, or null when it succeeded. */

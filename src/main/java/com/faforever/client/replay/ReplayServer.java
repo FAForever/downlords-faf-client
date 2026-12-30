@@ -88,18 +88,21 @@ public class ReplayServer {
                       ByteArrayOutputStream replayData = new ByteArrayOutputStream();
                       Flux<byte[]> incomingReplayData = inbound.withConnection(
                           connection -> connection.onDispose(() -> {
-                            // A game that came back after a crash sends the whole match again, unless it wasn't let in
-                            if (replayData.size() < savedBytes.get()) {
-                              log.info("FAF disconnected, the replay saved before the crash is the longer one");
-                              return;
-                            }
-                            savedBytes.set(replayData.size());
-                            log.info("FAF disconnected, writing replay data to file");
-                            finishReplayInfo(game, replayInfo);
-                            try {
-                              replayFileWriter.writeReplayDataToFile(replayData, replayInfo);
-                            } catch (IOException e) {
-                              log.warn("Unable to write replay data to file", e);
+                            // One at a time: the crashed game's replay may still be written when the returned one ends
+                            synchronized (savedBytes) {
+                              // A game that came back after a crash sends the whole match again, unless it wasn't let in
+                              if (replayData.size() < savedBytes.get()) {
+                                log.info("FAF disconnected, the replay saved before the crash is the longer one");
+                                return;
+                              }
+                              log.info("FAF disconnected, writing replay data to file");
+                              finishReplayInfo(game, replayInfo);
+                              try {
+                                replayFileWriter.writeReplayDataToFile(replayData, replayInfo);
+                                savedBytes.set(replayData.size());
+                              } catch (IOException e) {
+                                log.warn("Unable to write replay data to file", e);
+                              }
                             }
                           })).receive().asByteArray().replay().refCount();
 

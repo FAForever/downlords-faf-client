@@ -165,7 +165,7 @@ public class GameRunner implements InitializingBean {
   private final ReadOnlyObjectWrapper<Long> pid = new ReadOnlyObjectWrapper<>();
   /** Whether the game crashed in a match that goes on, and the player hasn't returned or given up yet. */
   private final ReadOnlyBooleanWrapper matchWaiting = new ReadOnlyBooleanWrapper();
-  /** Until when that match waits; null if it doesn't say. */
+  /** Until when the player can return to that match. */
   private final ReadOnlyObjectWrapper<Instant> matchWaitsUntil = new ReadOnlyObjectWrapper<>();
 
   private CompletableFuture<Void> matchmakerFuture;
@@ -307,8 +307,7 @@ public class GameRunner implements InitializingBean {
                               // A return that failed ends the game normally, but it may work the next time
                               Optional<String> retryReason = iceAdapter.returnRetryReason();
                               boolean cutOff = finishedProcess.exitValue() != 0 || retryReason.isPresent();
-                              boolean samePlayer = Objects.equals(game.player(), playerService.getCurrentPlayer());
-                              if (gameKilled || !cutOff || !samePlayer || !iceAdapter.canReturn()) {
+                              if (gameKilled || !cutOff || !isPlayerOf(game) || !iceAdapter.canReturn()) {
                                 handleTermination(finishedProcess, returned);
                                 return completedFuture(null);
                               }
@@ -316,6 +315,11 @@ public class GameRunner implements InitializingBean {
                                   decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(game)
                                                                               : completedFuture(null));
                             });
+  }
+
+  /** False once that player has signed out, also if another one signed in. */
+  private boolean isPlayerOf(OnlineGame game) {
+    return Objects.equals(game.player(), playerService.getCurrentPlayer());
   }
 
   private CompletableFuture<Void> resumeOnlineGame(OnlineGame game) {
@@ -333,7 +337,8 @@ public class GameRunner implements InitializingBean {
                                                    Optional<String> retryReason) {
     CompletableFuture<SeatDecision> decision = new CompletableFuture<>();
     seatDecision = decision;
-    Instant waitsUntil = timeLeft.map(Instant.now()::plus).orElse(null);
+    Duration seatHeld = timeLeft.orElse(SEAT_HELD_WITHOUT_LIMIT);
+    Instant waitsUntil = Instant.now().plus(seatHeld);
     fxApplicationThreadExecutor.execute(() -> {
       matchWaitsUntil.set(waitsUntil);
       matchWaiting.set(true);
@@ -348,8 +353,7 @@ public class GameRunner implements InitializingBean {
       Subscription matchEnd = watchMatchEnd(decision);
       if (!decision.isDone()) {
         String title = i18n.get(retryReason.isPresent() ? "game.return.failedTitle" : "game.return.title");
-        String message = waitsUntil == null ? i18n.get("game.return.message")
-                                            : i18n.get("game.return.messageUntil", timeService.asShortTime(waitsUntil));
+        String message = i18n.get("game.return.message", timeService.asShortTime(waitsUntil));
         returnQuestion = new ImmediateNotification(title,
                                                    retryReason.map(reason -> reason + "\n\n" + message).orElse(message),
                                                    WARN,
@@ -375,8 +379,7 @@ public class GameRunner implements InitializingBean {
       }, fxApplicationThreadExecutor);
     });
 
-    return decision.completeOnTimeout(SeatDecision.TOO_LATE, timeLeft.orElse(SEAT_HELD_WITHOUT_LIMIT).toMillis(),
-                                      TimeUnit.MILLISECONDS);
+    return decision.completeOnTimeout(SeatDecision.TOO_LATE, seatHeld.toMillis(), TimeUnit.MILLISECONDS);
   }
 
   /**
@@ -616,8 +619,12 @@ public class GameRunner implements InitializingBean {
     return matchmakerFuture != null && !matchmakerFuture.isDone();
   }
 
-  /** Null if the game couldn't be started, which leaves the match. */
+  /** Null if the game wasn't started, which leaves the match. */
   private Process relaunchOnlineGame(OnlineGame game) {
+    if (!isPlayerOf(game)) {
+      log.info("Not returning to game {}: its player has signed out", game.parameters().uid());
+      return null;
+    }
     log.info("Starting the crashed game again to return to game {}", game.parameters().uid());
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);

@@ -527,6 +527,16 @@ public class GameRunnerTest extends ServiceTest {
     return returned;
   }
 
+  /** The return runs on other threads: the game's exit is watched first, and only then does the match no longer wait. */
+  private void awaitPlaying(Process returned) throws Exception {
+    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    long end = System.currentTimeMillis() + WAIT_MILLIS;
+    while (instance.matchWaitingProperty().get() && System.currentTimeMillis() < end) {
+      Thread.sleep(5);
+    }
+    assertFalse(instance.matchWaitingProperty().get());
+  }
+
   private ImmediateNotification askedQuestion() {
     ArgumentCaptor<ImmediateNotification> captor = ArgumentCaptor.forClass(ImmediateNotification.class);
     verify(notificationService).addNotification(captor.capture());
@@ -568,26 +578,28 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
-  public void aMatchWithoutATimeLimitHoldsTheSeatWithoutSayingHowLong() throws Exception {
+  public void aMatchWithoutATimeLimitHoldsTheSeatForFiveMinutes() throws Exception {
     crashInMatch(Optional.empty());
 
     assertSeatHeld();
-    assertNull(instance.matchWaitsUntilProperty().get());
-    verify(i18n).get("game.return.message");
+    Instant waitsUntil = instance.matchWaitsUntilProperty().get();
+    Duration timeLeft = Duration.between(Instant.now(), waitsUntil);
+    assertTrue(timeLeft.compareTo(Duration.ofMinutes(5)) <= 0 && timeLeft.compareTo(Duration.ofMinutes(4)) > 0);
+    verify(timeService).asShortTime(waitsUntil);
   }
 
   @Test
   public void aCrashWithNoTimeLeftEndsTheGame() throws Exception {
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);
-    crashInMatch();
+    CompletableFuture<Void> launch = crashInMatch();
     instance.returnToMatch();
-    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(returned);
     when(iceAdapter.canReturn()).thenReturn(false);
 
     crash(returned, returnedExit);
 
-    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
     verify(i18n).get(eq("game.crash"), any(), any());
   }
@@ -627,7 +639,7 @@ public class GameRunnerTest extends ServiceTest {
   public void returnStartsTheGameAgainInTheSameMatch() throws Exception {
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);
-    crashInMatch();
+    CompletableFuture<Void> launch = crashInMatch();
     ImmediateNotification question = askedQuestion();
 
     question.actions().get(RETURN).run();
@@ -637,7 +649,7 @@ public class GameRunnerTest extends ServiceTest {
                                                                                  eq(LOCAL_REPLAY_PORT),
                                                                                  eq(List.of("/rejoin")));
     assertEquals(match.getId(), parameters.getValue().uid());
-    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(returned);
     verify(notificationService).removeNotification(question);
     verify(fafServerAccessor, times(2)).setPingIntervalSeconds(5);
     assertEquals(11L, instance.getRunningProcessId());
@@ -648,6 +660,7 @@ public class GameRunnerTest extends ServiceTest {
 
     returnedExit.complete(returned);
 
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
   }
 
@@ -656,15 +669,15 @@ public class GameRunnerTest extends ServiceTest {
     notificationPrefs.setAfterGameReviewEnabled(true);
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);
-    crashInMatch();
+    CompletableFuture<Void> launch = crashInMatch();
     instance.returnToMatch();
-    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(returned);
     Path logFile = Files.writeString(logDirectory.resolve("game_1_1_return1.log"), logFileContent);
     when(loggingService.getMostRecentGameLogFile()).thenReturn(Optional.of(logFile));
 
     returnedExit.complete(returned);
 
-    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
   }
 
@@ -705,7 +718,7 @@ public class GameRunnerTest extends ServiceTest {
     Process returned = mockReturnedGame(returnedExit);
     crashInMatch();
     instance.returnToMatch();
-    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(returned);
 
     crash(returned, returnedExit);
 
@@ -722,7 +735,7 @@ public class GameRunnerTest extends ServiceTest {
     CompletableFuture<Process> returnedExit = new CompletableFuture<>();
     Process returned = mockReturnedGame(returnedExit);
     instance.returnToMatch();
-    verify(returned, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(returned);
     when(iceAdapter.returnRetryReason()).thenReturn(Optional.of("Not every player answered."));
     returnedExit.complete(returned);
   }
@@ -735,7 +748,7 @@ public class GameRunnerTest extends ServiceTest {
 
   @Test
   public void aReturnThatMayWorkLaterKeepsTheSeatAndAsksAgainWithTheReason() throws Exception {
-    lenient().when(i18n.get("game.return.message")).thenReturn("still running");
+    lenient().when(i18n.get(eq("game.return.message"), any())).thenReturn("still running");
     crashInMatch(Optional.empty());
 
     failReturn();
@@ -754,7 +767,7 @@ public class GameRunnerTest extends ServiceTest {
 
   @Test
   public void aFailedReturnWithNoTimeLeftEndsTheGameWithTheReason() throws Exception {
-    crashInMatch();
+    CompletableFuture<Void> launch = crashInMatch();
     Path logFile = Files.writeString(logDirectory.resolve("game_1_1_return1.log"),
                                      "warning: REJOIN: refused: Not every player answered.\n");
     when(loggingService.getMostRecentGameLogFile()).thenReturn(Optional.of(logFile));
@@ -762,7 +775,7 @@ public class GameRunnerTest extends ServiceTest {
 
     failReturn();
 
-    verify(iceAdapter, timeout(WAIT_MILLIS)).stop();
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
     askedQuestions(1);
     verify(notificationService).addImmediateWarnNotification("game.return.refused", match.getTitle(),
@@ -777,7 +790,7 @@ public class GameRunnerTest extends ServiceTest {
     CompletableFuture<Process> secondExit = new CompletableFuture<>();
     Process second = mockReturnedGame(secondExit);
     instance.returnToMatch();
-    verify(second, timeout(WAIT_MILLIS).atLeastOnce()).onExit();
+    awaitPlaying(second);
     when(iceAdapter.returnRetryReason()).thenReturn(Optional.empty());
 
     crash(second, secondExit);
@@ -849,6 +862,18 @@ public class GameRunnerTest extends ServiceTest {
 
     assertSeatGivenUpOnce();
     verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+  }
+
+  @Test
+  public void aReturnAsItsPlayerSignsOutStartsNoGame() throws Exception {
+    CompletableFuture<Void> launch = crashInMatch();
+    when(playerService.getCurrentPlayer()).thenReturn(null);
+
+    instance.returnToMatch();
+
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(fafServerAccessor).notifyGameEnded();
   }
 
   @Test
