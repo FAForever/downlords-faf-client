@@ -949,6 +949,19 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void aMatchThatEndedWhileTheClientWasOfflineEndsTheQuestion() throws Exception {
+    crashInMatch();
+
+    testNoticePublisher.next(new NoticeInfo("info", "Something else the server says"));
+    assertSeatHeld();
+
+    testNoticePublisher.next(new NoticeInfo("warning", "The game you were connected to no longer exists"));
+
+    assertSeatGivenUpOnce();
+    verify(i18n).get("game.return.matchOver", match.getTitle());
+  }
+
+  @Test
   public void testPrepareGameWithoutMapOrMods() throws Exception {
     GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
     mockStartGameProcess(gameLaunchResponse);

@@ -119,6 +119,10 @@ public class GameRunner implements InitializingBean {
    */
   private static final Duration SEAT_HELD_WITHOUT_LIMIT = Duration.ofMinutes(5);
   private static final Duration SEND_TIME = Duration.ofMillis(250);
+  /** What the server says, in a plain notice, when it can't restore the session of a match. */
+  private static final List<String> SESSION_GONE = List.of("The game you were connected to no longer exists",
+                                                           "The game you were connected to is no longer available",
+                                                           "You are not part of this game");
   /** What the game writes to its log once it plays in its match again, or when it can't. */
   private static final String RETURNED_LOG_LINE = "REJOIN: caught up";
   private static final Pattern RETURN_REFUSED_PATTERN = Pattern.compile("REJOIN: refused: (.+)");
@@ -369,7 +373,9 @@ public class GameRunner implements InitializingBean {
 
   /**
    * The match is over when the server closes it or when no other player is left in it. Its game object is a new one
-   * after the connection to the server was lost for a while.
+   * after the connection to the server was lost for a while. If it ended meanwhile there is none, and the server says
+   * so when the reconnected client asks for its session. A match that is only missing may still run: the server lists
+   * no match that is for friends or for other ratings.
    */
   private Subscription watchMatchEnd(CompletableFuture<SeatDecision> decision) {
     PlayerInfo player = playerService.getCurrentPlayer();
@@ -382,7 +388,11 @@ public class GameRunner implements InitializingBean {
       if (players != null && players.equals(onlyThisPlayer)) {
         decision.complete(SeatDecision.MATCH_OVER);
       }
-    }));
+    }), fafServerAccessor.getEvents(NoticeInfo.class)
+                         .filter(notice -> notice.getText() != null && SESSION_GONE.stream()
+                                                                                   .anyMatch(
+                                                                                       notice.getText()::startsWith))
+                         .subscribe(_ -> decision.complete(SeatDecision.MATCH_OVER))::dispose);
   }
 
   private void notifySeatLost(String messageKey, @Nullable GameInfo match) {
