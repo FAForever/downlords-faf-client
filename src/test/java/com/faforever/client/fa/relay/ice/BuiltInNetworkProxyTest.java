@@ -361,7 +361,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   private static final List<String> FIRST_START = List.of("/nativenet", "/rejoinoffer", "/rejoinkeyfile",
                                                           Path.of("faf data", "rejoin-seat-5.key").toAbsolutePath()
                                                               .toString(), "/con",
-                                                          "net_PeerFeatures=1;net_RejoinAccept=1");
+                                                          "net_PeerFeatures=1;net_RejoinAccept=1;net_SessionSave=0");
 
   /** The game gets its peers from the lobby server and offers a return: this player has source 1. */
   private void playMatch() throws Exception {

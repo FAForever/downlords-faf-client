@@ -172,6 +172,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
   /**
    * The game runs its own peer links; with force relay it offers only relayed candidates. It offers a return after a
    * crash, lets the other players return, and keeps in its key file what proves that a returning game is this player's.
+   * The saves of a match among players, which come with these switches, stay off.
    */
   List<String> gameArguments() {
     List<String> arguments = new ArrayList<>();
@@ -182,7 +183,7 @@ class BuiltInNetworkProxy implements IceAdapterApi {
     Path keyFile = dataPrefs.getBaseDataDirectory()
                             .resolve("rejoin-seat-%d.key".formatted(playerService.getCurrentPlayer().getId()));
     arguments.addAll(List.of("/rejoinoffer", "/rejoinkeyfile", keyFile.toAbsolutePath().toString(), "/con",
-                             "net_PeerFeatures=1;net_RejoinAccept=1"));
+                             "net_PeerFeatures=1;net_RejoinAccept=1;net_SessionSave=0"));
     return arguments;
   }
 
