@@ -108,20 +108,19 @@ public class ReplayServerTest extends ServiceTest {
   @Test
   public void theWholeReplayOfAReturnedGameReplacesTheCrashedOnes() throws Exception {
     startGame(100).close();
-    verify(replayFileWriter, timeout(WAIT_MILLIS)).writeReplayDataToFile(any(), any());
+    awaitWritten(100);
 
     Socket returnedGame = startGame(300);
     awaitCount(1, remoteClosed);
     returnedGame.close();
 
-    verify(replayFileWriter, timeout(WAIT_MILLIS).times(2)).writeReplayDataToFile(any(), any());
-    assertEquals(List.of(100, 300), writtenSizes);
+    awaitWritten(100, 300);
   }
 
   @Test
   public void aReplayThatCouldNotBeWrittenIsNotTheLongerOne() throws Exception {
     startGame(100).close();
-    verify(replayFileWriter, timeout(WAIT_MILLIS)).writeReplayDataToFile(any(), any());
+    awaitWritten(100);
     doThrow(new IOException("disk full")).doAnswer(
                                              invocation -> writtenSizes.add(invocation.<ByteArrayOutputStream>getArgument(0).size()))
                                          .when(replayFileWriter)
@@ -131,8 +130,7 @@ public class ReplayServerTest extends ServiceTest {
 
     startGame(200).close();
 
-    verify(replayFileWriter, timeout(WAIT_MILLIS).times(3)).writeReplayDataToFile(any(), any());
-    assertEquals(List.of(100, 200), writtenSizes);
+    awaitWritten(100, 200);
   }
 
   @Test
@@ -145,21 +143,22 @@ public class ReplayServerTest extends ServiceTest {
     verify(replayFileWriter, after(500).times(1)).writeReplayDataToFile(any(), any());
     smallWrite.countDown();
 
-    awaitWritten(2);
-    assertEquals(List.of(100, 300), writtenSizes);
+    awaitWritten(100, 300);
   }
 
-  private void awaitWritten(int count) throws InterruptedException {
+  /** The writer counts as called before it is done, so its calls don't tell when a size is in the list. */
+  private void awaitWritten(Integer... sizes) throws InterruptedException {
     long end = System.currentTimeMillis() + WAIT_MILLIS;
-    while (writtenSizes.size() < count && System.currentTimeMillis() < end) {
+    while (writtenSizes.size() < sizes.length && System.currentTimeMillis() < end) {
       Thread.sleep(10);
     }
+    assertEquals(List.of(sizes), writtenSizes);
   }
 
   @Test
   public void aGameThatWasNotLetBackInKeepsTheCrashedOnesReplay() throws Exception {
     startGame(100).close();
-    verify(replayFileWriter, timeout(WAIT_MILLIS)).writeReplayDataToFile(any(), any());
+    awaitWritten(100);
 
     startGame(10).close();
 

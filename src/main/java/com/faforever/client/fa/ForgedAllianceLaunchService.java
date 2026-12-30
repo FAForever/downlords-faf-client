@@ -54,22 +54,20 @@ public class ForgedAllianceLaunchService {
   }
 
   public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs) {
-    return launchOnlineGame(gameParameters, gpgPort, replayPort, networkArgs,
+    return launchOnlineGame(playerService.getCurrentPlayer(), gameParameters, gpgPort, replayPort, networkArgs,
                             loggingService.getNewGameLogFile(gameParameters.uid()));
   }
 
-  /** Starts a crashed online game again, to go on in its match. */
-  public Process returnToOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort,
+  /** Starts a crashed online game again, to go on in its match as the player who played it. */
+  public Process returnToOnlineGame(PlayerInfo player, GameParameters gameParameters, int gpgPort, int replayPort,
                                     List<String> networkArgs) {
-    return launchOnlineGame(gameParameters, gpgPort, replayPort, networkArgs,
+    return launchOnlineGame(player, gameParameters, gpgPort, replayPort, networkArgs,
                             loggingService.getNewReturnedGameLogFile(gameParameters.uid()));
   }
 
-  private Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs,
-                                   Path logFile) {
-    PlayerInfo currentPlayer = playerService.getCurrentPlayer();
-
-    Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(currentPlayer.getLeaderboardRatings()).map(
+  private Process launchOnlineGame(PlayerInfo player, GameParameters gameParameters, int gpgPort, int replayPort,
+                                   List<String> networkArgs, Path logFile) {
+    Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(player.getLeaderboardRatings()).map(
                                                                     rating -> rating.get(gameParameters.leaderboard()));
 
     double mean = leaderboardRating.map(LeaderboardRating::mean).orElse(0d);
@@ -82,10 +80,10 @@ public class ForgedAllianceLaunchService {
                                                                 .team(gameParameters.team())
                                                                 .gameOptions(gameParameters.gameOptions())
                                                                 .additionalArgs(gameParameters.additionalArgs())
-                                                                .clan(currentPlayer.getClan())
-                                                                .country(currentPlayer.getCountry())
-                                                                .username(currentPlayer.getUsername())
-                                                                .numberOfGames(currentPlayer.getNumberOfGames())
+                                                                .clan(player.getClan())
+                                                                .country(player.getCountry())
+                                                                .username(player.getUsername())
+                                                                .numberOfGames(player.getNumberOfGames())
                                                                 .mean(mean)
                                                                 .localGpgPort(gpgPort)
                                                                 .networkArgs(networkArgs)

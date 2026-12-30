@@ -311,7 +311,7 @@ public class GameRunner implements InitializingBean {
                                 handleTermination(finishedProcess, returned);
                                 return completedFuture(null);
                               }
-                              return holdSeat(finishedProcess, iceAdapter.returnTimeLeft(), retryReason).thenCompose(
+                              return holdSeat(game, finishedProcess, iceAdapter.returnTimeLeft(), retryReason).thenCompose(
                                   decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(game)
                                                                               : completedFuture(null));
                             });
@@ -333,8 +333,8 @@ public class GameRunner implements InitializingBean {
    * return that failed. Nothing tells the server that the player left until the seat is given up, the match is over or
    * it no longer waits.
    */
-  private CompletableFuture<SeatDecision> holdSeat(Process crashedProcess, Optional<Duration> timeLeft,
-                                                   Optional<String> retryReason) {
+  private CompletableFuture<SeatDecision> holdSeat(OnlineGame game, Process crashedProcess,
+                                                   Optional<Duration> timeLeft, Optional<String> retryReason) {
     CompletableFuture<SeatDecision> decision = new CompletableFuture<>();
     seatDecision = decision;
     Duration seatHeld = timeLeft.orElse(SEAT_HELD_WITHOUT_LIMIT);
@@ -342,6 +342,10 @@ public class GameRunner implements InitializingBean {
     fxApplicationThreadExecutor.execute(() -> {
       matchWaitsUntil.set(waitsUntil);
       matchWaiting.set(true);
+      // Signing out gives up only a match that already waits
+      if (!isPlayerOf(game)) {
+        decision.complete(SeatDecision.GIVE_UP);
+      }
     });
     if (gameKilled) {
       decision.complete(SeatDecision.GIVE_UP);
@@ -350,7 +354,7 @@ public class GameRunner implements InitializingBean {
     Optional<String> logFileContent = finishGameLog(crashedProcess, loggingService.getMostRecentGameLogFile());
     fxApplicationThreadExecutor.execute(() -> {
       GameInfo match = getRunningGame();
-      Subscription matchEnd = watchMatchEnd(decision);
+      Subscription matchEnd = watchMatchEnd(game.player(), decision);
       if (!decision.isDone()) {
         String title = i18n.get(retryReason.isPresent() ? "game.return.failedTitle" : "game.return.title");
         String message = i18n.get("game.return.message", timeService.asShortTime(waitsUntil));
@@ -388,8 +392,7 @@ public class GameRunner implements InitializingBean {
    * so when the reconnected client asks for its session. A match that is only missing may still run: the server lists
    * no match that is for friends or for other ratings.
    */
-  private Subscription watchMatchEnd(CompletableFuture<SeatDecision> decision) {
-    PlayerInfo player = playerService.getCurrentPlayer();
+  private Subscription watchMatchEnd(PlayerInfo player, CompletableFuture<SeatDecision> decision) {
     Set<Integer> onlyThisPlayer = player == null ? null : Set.of(player.getId());
     return Subscription.combine(runningGame.flatMap(GameInfo::statusProperty).subscribe(status -> {
       if (status == GameStatus.CLOSED) {
@@ -629,8 +632,8 @@ public class GameRunner implements InitializingBean {
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
     try {
-      return forgedAllianceLaunchService.returnToOnlineGame(game.parameters(), game.gpgPort(), game.replayPort(),
-                                                            iceAdapter.returnArguments());
+      return forgedAllianceLaunchService.returnToOnlineGame(game.player(), game.parameters(), game.gpgPort(),
+                                                            game.replayPort(), iceAdapter.returnArguments());
     } catch (RuntimeException e) {
       log.error("The crashed game could not be started again", e);
       notificationService.addImmediateErrorNotification(e, "game.start.couldNotStart");

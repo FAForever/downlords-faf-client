@@ -501,7 +501,9 @@ public class GameRunnerTest extends ServiceTest {
     match.setId(gameLaunchResponse.getUid());
     lenient().when(gameService.observeByUid(anyInt())).thenReturn(ObservableConstant.valueOf(match));
     lenient().when(iceAdapter.canReturn()).thenReturn(true);
-    lenient().when(iceAdapter.returnTimeLeft()).thenReturn(timeLeft);
+    if (timeLeft != null) {
+      lenient().when(iceAdapter.returnTimeLeft()).thenReturn(timeLeft);
+    }
     CompletableFuture<Process> exitFuture = new CompletableFuture<>();
     when(process.onExit()).thenReturn(exitFuture);
 
@@ -523,7 +525,7 @@ public class GameRunnerTest extends ServiceTest {
     lenient().when(returned.pid()).thenReturn(11L);
     lenient().when(returned.onExit()).thenReturn(exitFuture);
     lenient().when(iceAdapter.returnArguments()).thenReturn(List.of("/rejoin"));
-    lenient().when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenReturn(returned);
+    lenient().when(forgedAllianceLaunchService.returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList())).thenReturn(returned);
     return returned;
   }
 
@@ -570,7 +572,7 @@ public class GameRunnerTest extends ServiceTest {
     assertSeatHeld();
     assertFalse(launch.isDone());
     assertEquals(3, askedQuestion().actions().size());
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
     Instant waitsUntil = instance.matchWaitsUntilProperty().get();
     Duration timeLeft = Duration.between(Instant.now(), waitsUntil);
     assertTrue(timeLeft.compareTo(TIME_LEFT) <= 0 && timeLeft.compareTo(TIME_LEFT.minusMinutes(1)) > 0);
@@ -645,7 +647,8 @@ public class GameRunnerTest extends ServiceTest {
     question.actions().get(RETURN).run();
 
     ArgumentCaptor<GameParameters> parameters = ArgumentCaptor.forClass(GameParameters.class);
-    verify(forgedAllianceLaunchService, timeout(WAIT_MILLIS)).returnToOnlineGame(parameters.capture(), eq(GPG_PORT),
+    verify(forgedAllianceLaunchService, timeout(WAIT_MILLIS)).returnToOnlineGame(eq(currentPlayer.get()),
+                                                                                 parameters.capture(), eq(GPG_PORT),
                                                                                  eq(LOCAL_REPLAY_PORT),
                                                                                  eq(List.of("/rejoin")));
     assertEquals(match.getId(), parameters.getValue().uid());
@@ -799,7 +802,7 @@ public class GameRunnerTest extends ServiceTest {
     assertSeatHeld();
     verify(i18n, times(2)).get("game.return.title");
     verify(i18n).get("game.return.failedTitle");
-    verify(forgedAllianceLaunchService, times(2)).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, times(2)).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
@@ -841,7 +844,7 @@ public class GameRunnerTest extends ServiceTest {
 
     launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
     assertSeatGivenUpOnce();
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
@@ -861,7 +864,7 @@ public class GameRunnerTest extends ServiceTest {
     instance.returnToMatch();
 
     assertSeatGivenUpOnce();
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
@@ -872,8 +875,26 @@ public class GameRunnerTest extends ServiceTest {
     instance.returnToMatch();
 
     launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
     verify(fafServerAccessor).notifyGameEnded();
+  }
+
+  @Test
+  public void signingOutJustBeforeTheMatchWaitsGivesTheSeatUp() throws Exception {
+    when(playerService.getCurrentPlayer()).thenAnswer(_ -> currentPlayer.get());
+    // Asked once the player has been checked and before the match waits
+    when(iceAdapter.returnTimeLeft()).thenAnswer(_ -> {
+      currentPlayer.set(null);
+      return Optional.of(TIME_LEFT);
+    });
+
+    CompletableFuture<Void> launch = crashInMatch(null);
+
+    launch.get(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+    assertFalse(instance.isRunning());
+    assertFalse(instance.matchWaitingProperty().get());
+    verify(fafServerAccessor).notifyGameEnded();
+    verify(notificationService, never()).addNotification(any(ImmediateNotification.class));
   }
 
   @Test
@@ -965,13 +986,13 @@ public class GameRunnerTest extends ServiceTest {
     testNoticePublisher.next(new NoticeInfo("kill", "test"));
 
     assertSeatGivenUpOnce();
-    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList());
   }
 
   @Test
   public void aKillWhileTheGameStartsAgainStopsIt() throws Exception {
     Process returned = mockReturnedGame(new CompletableFuture<>());
-    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenAnswer(_ -> {
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList())).thenAnswer(_ -> {
       testNoticePublisher.next(new NoticeInfo("kill", "test"));
       return returned;
     });
@@ -985,7 +1006,7 @@ public class GameRunnerTest extends ServiceTest {
   @Test
   public void aGameThatCantBeStartedAgainGivesTheSeatUp() throws Exception {
     mockReturnedGame(new CompletableFuture<>());
-    when(forgedAllianceLaunchService.returnToOnlineGame(any(), anyInt(), anyInt(), anyList())).thenThrow(
+    when(forgedAllianceLaunchService.returnToOnlineGame(any(), any(), anyInt(), anyInt(), anyList())).thenThrow(
         new IllegalStateException("no exe"));
     CompletableFuture<Void> launch = crashInMatch();
 

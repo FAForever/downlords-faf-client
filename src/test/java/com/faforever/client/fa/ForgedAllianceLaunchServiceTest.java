@@ -4,6 +4,7 @@ import com.faforever.client.builders.GameParametersBuilder;
 import com.faforever.client.builders.PlayerInfoBuilder;
 import com.faforever.client.game.error.GameLaunchException;
 import com.faforever.client.logging.LoggingService;
+import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
@@ -63,14 +64,15 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
 
   @Test
   public void testReturnToGameOnline() throws Exception {
-    when(playerService.getCurrentPlayer()).thenReturn(PlayerInfoBuilder.create().defaultValues().get());
+    PlayerInfo player = PlayerInfoBuilder.create().defaultValues().get();
     GameParameters gameParameters = GameParametersBuilder.create().defaultValues().get();
 
     GameLaunchException exception = assertThrows(GameLaunchException.class,
-                                                 () -> instance.returnToOnlineGame(gameParameters, 0, 0,
+                                                 () -> instance.returnToOnlineGame(player, gameParameters, 0, 0,
                                                                                    List.of("/rejoin")));
 
     assertEquals("game.start.couldNotStart", exception.getI18nKey());
+    verify(playerService, never()).getCurrentPlayer();
     verify(loggingService).getNewReturnedGameLogFile(gameParameters.uid());
     verify(loggingService, never()).getNewGameLogFile(anyInt());
   }
