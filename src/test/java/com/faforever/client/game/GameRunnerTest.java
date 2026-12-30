@@ -47,6 +47,7 @@ import com.faforever.commons.lobby.GameLaunchResponse;
 import com.faforever.commons.lobby.GameStatus;
 import com.faforever.commons.lobby.GameType;
 import com.faforever.commons.lobby.NoticeInfo;
+import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.stage.Stage;
 import org.instancio.Instancio;
@@ -181,11 +182,13 @@ public class GameRunnerTest extends ServiceTest {
   private Path logDirectory;
 
   private final TestPublisher<NoticeInfo> testNoticePublisher = TestPublisher.create();
+  private final ReadOnlyObjectWrapper<PlayerInfo> currentPlayer = new ReadOnlyObjectWrapper<>();
 
   @BeforeEach
   public void setUp() throws Exception {
     MapperSetup.injectMappers(gameMapper);
     PlayerInfo junitPlayer = PlayerInfoBuilder.create().defaultValues().get();
+    currentPlayer.set(junitPlayer);
 
     lenient().doAnswer(invocation -> {
       Runnable runnable = invocation.getArgument(0);
@@ -200,6 +203,7 @@ public class GameRunnerTest extends ServiceTest {
     lenient().when(replayServer.start(anyInt())).thenReturn(completedFuture(LOCAL_REPLAY_PORT));
     lenient().when(iceAdapter.start(anyInt(), anyBoolean())).thenReturn(completedFuture(GPG_PORT));
     lenient().when(playerService.getCurrentPlayer()).thenReturn(junitPlayer);
+    lenient().when(playerService.currentPlayerProperty()).thenReturn(currentPlayer.getReadOnlyProperty());
     lenient().when(process.pid()).thenReturn(10L);
 
     lenient().doAnswer(invocation -> {
@@ -801,6 +805,19 @@ public class GameRunnerTest extends ServiceTest {
   }
 
   @Test
+  public void theQuestionIsShownAgainOnlyWhileAMatchWaits() throws Exception {
+    assertFalse(instance.askAboutWaitingMatch());
+    crashInMatch();
+    ImmediateNotification question = askedQuestion();
+
+    assertTrue(instance.askAboutWaitingMatch());
+
+    verify(notificationService, times(2)).addNotification(question);
+    instance.giveUpMatch();
+    assertFalse(instance.askAboutWaitingMatch());
+  }
+
+  @Test
   public void givingUpEndsTheGameOnce() throws Exception {
     CompletableFuture<Void> launch = crashInMatch();
 
@@ -821,6 +838,43 @@ public class GameRunnerTest extends ServiceTest {
     instance.onClientClosing();
 
     assertSeatGivenUpOnce();
+  }
+
+  @Test
+  public void signingOutGivesTheSeatUp() throws Exception {
+    crashInMatch();
+
+    currentPlayer.set(null);
+    instance.returnToMatch();
+
+    assertSeatGivenUpOnce();
+    verify(forgedAllianceLaunchService, never()).returnToOnlineGame(any(), anyInt(), anyInt(), anyList());
+  }
+
+  @Test
+  public void aGameThatCrashesAfterItsPlayerSignedOutHoldsNoSeat() throws Exception {
+    GameLaunchResponse gameLaunchResponse = GameLaunchMessageBuilder.create().defaultValues().get();
+    mockStartGameProcess(gameLaunchResponse);
+    lenient().when(iceAdapter.canReturn()).thenReturn(true);
+    CompletableFuture<Process> exitFuture = new CompletableFuture<>();
+    when(process.onExit()).thenReturn(exitFuture);
+    instance.startOnlineGame(gameLaunchResponse);
+    when(playerService.getCurrentPlayer()).thenReturn(null);
+
+    crash(process, exitFuture);
+
+    assertFalse(instance.isRunning());
+    assertFalse(instance.matchWaitingProperty().get());
+    verify(fafServerAccessor).notifyGameEnded();
+  }
+
+  @Test
+  public void theSamePlayerSignedInAgainKeepsTheSeat() throws Exception {
+    crashInMatch();
+
+    currentPlayer.set(PlayerInfoBuilder.create().defaultValues().get());
+
+    assertSeatHeld();
   }
 
   @Test

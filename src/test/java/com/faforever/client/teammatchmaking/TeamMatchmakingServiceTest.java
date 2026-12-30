@@ -450,6 +450,16 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
   }
 
   @Test
+  public void testAcceptInviteWhileMatchWaits() {
+    when(gameRunner.isRunning()).thenReturn(true);
+    when(gameRunner.askAboutWaitingMatch()).thenReturn(true);
+
+    instance.acceptPartyInvite(player);
+
+    verify(notificationService, never()).addImmediateWarnNotification(anyString());
+  }
+
+  @Test
   public void testKickPlayer() {
     instance.kickPlayerFromParty(otherPlayer);
 
@@ -579,6 +589,17 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
 
     verify(notificationService).addImmediateErrorNotification(any(), anyString());
     verify(fafServerAccessor, never()).gameMatchmaking(queue, MatchmakerState.START);
+    assertThat(success, is(false));
+  }
+
+  @Test
+  public void testJoinQueueWhileMatchWaits() throws Exception {
+    when(gameRunner.isRunning()).thenReturn(true);
+    when(gameRunner.askAboutWaitingMatch()).thenReturn(true);
+
+    Boolean success = instance.joinQueues().get(15, TimeUnit.SECONDS);
+
+    verify(notificationService, never()).addImmediateWarnNotification(anyString());
     assertThat(success, is(false));
   }
 

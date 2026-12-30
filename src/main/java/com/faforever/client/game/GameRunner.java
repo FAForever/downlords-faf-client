@@ -111,7 +111,7 @@ public class GameRunner implements InitializingBean {
   private enum SeatDecision {RETURN, GIVE_UP, MATCH_OVER, TOO_LATE}
 
   /** What starts an online game, also when it goes on in its match after a crash. */
-  private record OnlineGame(GameParameters parameters, int gpgPort, int replayPort) {}
+  private record OnlineGame(GameParameters parameters, int gpgPort, int replayPort, PlayerInfo player) {}
 
   /**
    * The seat in a match without a time limit of its own. The other players' games wait for a lost player for less, and
@@ -210,6 +210,13 @@ public class GameRunner implements InitializingBean {
                      .subscribe();
 
 
+    // The seat belongs to the player who crashed: nobody returns to it signed out or with another account
+    playerService.currentPlayerProperty().subscribe((oldPlayer, newPlayer) -> {
+      if (matchWaiting.get() && !Objects.equals(oldPlayer, newPlayer)) {
+        giveUpMatch();
+      }
+    });
+
     fafServerAccessor.connectionStateProperty().subscribe((oldState, newState) -> {
       if (isRunning() && newState == ConnectionState.CONNECTED && oldState != ConnectionState.CONNECTED) {
         fafServerAccessor.restoreGameSession(runningGameId.get());
@@ -270,7 +277,7 @@ public class GameRunner implements InitializingBean {
     return CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
                             .thenApply(_ -> new OnlineGame(
                                 gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()),
-                                runIceAdapterFuture.join(), runReplayServerFuture.join()))
+                                runIceAdapterFuture.join(), runReplayServerFuture.join(), player))
                             .thenCompose(game -> playOnlineGame(launchOnlineGame(game), game, false))
                             .thenRun(() -> offerDesyncReport(uid, playerId))
                             .whenComplete((_, _) -> {
@@ -300,7 +307,8 @@ public class GameRunner implements InitializingBean {
                               // A return that failed ends the game normally, but it may work the next time
                               Optional<String> retryReason = iceAdapter.returnRetryReason();
                               boolean cutOff = finishedProcess.exitValue() != 0 || retryReason.isPresent();
-                              if (gameKilled || !cutOff || !iceAdapter.canReturn()) {
+                              boolean samePlayer = Objects.equals(game.player(), playerService.getCurrentPlayer());
+                              if (gameKilled || !cutOff || !samePlayer || !iceAdapter.canReturn()) {
                                 handleTermination(finishedProcess, returned);
                                 return completedFuture(null);
                               }
@@ -402,13 +410,20 @@ public class GameRunner implements InitializingBean {
 
   /** While a match waits, the player decides about it first: the server takes nobody into a second game. */
   private void warnGameRunning() {
+    if (!askAboutWaitingMatch()) {
+      notificationService.addImmediateWarnNotification("game.gameRunning");
+    }
+  }
+
+  /** Shows the question whether to return to the match that waits again. False if no match waits. */
+  public boolean askAboutWaitingMatch() {
     ImmediateNotification question = returnQuestion;
     if (question == null) {
-      notificationService.addImmediateWarnNotification("game.gameRunning");
-      return;
+      return false;
     }
     notificationService.removeNotification(question);
     notificationService.addNotification(question);
+    return true;
   }
 
   @VisibleForTesting

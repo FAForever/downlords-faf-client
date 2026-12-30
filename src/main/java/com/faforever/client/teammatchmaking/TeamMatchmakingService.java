@@ -458,7 +458,9 @@ public class TeamMatchmakingService implements InitializingBean {
 
     if (gameRunner.isRunning()) {
       log.debug("Game is running, ignoring tmm queue join request");
-      notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameAlreadyRunning.message");
+      if (!gameRunner.askAboutWaitingMatch()) {
+        notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameAlreadyRunning.message");
+      }
       return CompletableFuture.completedFuture(false);
     }
 
@@ -532,7 +534,9 @@ public class TeamMatchmakingService implements InitializingBean {
     }
 
     if (gameRunner.isRunning()) {
-      notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameRunning.message");
+      if (!gameRunner.askAboutWaitingMatch()) {
+        notificationService.addImmediateWarnNotification("teammatchmaking.notification.gameRunning.message");
+      }
       return;
     }
 
