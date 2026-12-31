@@ -19,7 +19,9 @@ import org.mockito.Spy;
 import org.testfx.util.WaitForAsyncUtils;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class BrowserCallbackTest extends PlatformTest {
 
@@ -49,7 +51,18 @@ public class BrowserCallbackTest extends PlatformTest {
   @BeforeEach
   public void setUp() throws Exception {
     clientProperties.getVault().setReplayDownloadUrlFormat("replayId=%s");
-    instance.afterPropertiesSet();
+  }
+
+  @Test
+  public void testOpenReplayUrlOfTheOtherRegion() {
+    clientProperties.getVault().setReplayDownloadUrlFormat("https://replay.faforever.com/%s");
+    clientProperties.selectRegion("ru");
+    instance.openUrl("https://replay.faforever.com/12");
+    clientProperties.selectRegion("");
+    instance.openUrl("https://replay.ru.faforever.com/12");
+
+    verify(navigationHandler, times(2)).navigateTo(any(ShowReplayEvent.class));
+    verifyNoInteractions(platformService);
   }
 
   @Test

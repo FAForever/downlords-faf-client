@@ -48,6 +48,8 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.function.TupleUtils;
@@ -85,6 +87,7 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
 
   private final AtomicBoolean autoReconnect = new AtomicBoolean(false);
   private final AtomicReference<Mono<Player>> currentLoginMono = new AtomicReference<>();
+  private final Disposable.Swap reconnectLogin = Disposables.swap();
   @Getter
   private volatile boolean running;
   @Getter
@@ -119,8 +122,8 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
                  .subscribe();
 
       connectionState.subscribe((oldValue, newValue) -> {
-        if (autoReconnect.get() && oldValue == ConnectionState.CONNECTED && newValue == ConnectionState.DISCONNECTED) {
-          connectAndLogIn().doOnError(throwable -> log.error("Auto-reconnect to lobby failed", throwable)).subscribe();
+        if (oldValue == ConnectionState.CONNECTED && newValue == ConnectionState.DISCONNECTED) {
+          startAutoReconnect();
         }
       });
       running = true;
@@ -177,7 +180,9 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
                                  .flatMap(lobbyClient::connectAndLogin)
                                  .timeout(Duration.ofSeconds(timeoutLoginReconnectSeconds))
                                  .retryWhen(createRetrySpec(clientProperties.getServer()));
-    }).doFinally(signalType -> currentLoginMono.set(null)).cache();
+    }).doFinally(signalType -> currentLoginMono.set(null))
+      // Shared like with cache(), but given up when nobody waits for it any more
+      .flux().replay(1).refCount().singleOrEmpty();
 
     if (currentLoginMono.compareAndSet(null, loginMono)) {
       return loginMono;
@@ -217,9 +222,22 @@ public class FafServerAccessor implements InitializingBean, DisposableBean, Life
     return lobbyClient.requestJoinGame(gameId, password).toFuture();
   }
 
+  /** A disconnect in the meantime waits until the login is known, so that it can end it. */
+  private void startAutoReconnect() {
+    synchronized (reconnectLogin) {
+      if (autoReconnect.get()) {
+        reconnectLogin.update(connectAndLogIn().subscribe(null, throwable -> log.error(
+            "Auto-reconnect to lobby failed", throwable)));
+      }
+    }
+  }
+
   public void disconnect() {
-    autoReconnect.set(false);
-    currentLoginMono.set(null);
+    synchronized (reconnectLogin) {
+      autoReconnect.set(false);
+      currentLoginMono.set(null);
+      reconnectLogin.update(null);
+    }
     log.info("Closing lobby server connection");
     lobbyClient.disconnect();
   }

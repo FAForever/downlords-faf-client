@@ -16,7 +16,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +44,8 @@ public class PreferencesService implements InitializingBean {
   public PreferencesService(ClientProperties clientProperties, Preferences preferences, ObjectMapper objectMapper) {
     this.clientProperties = clientProperties;
     this.preferences = preferences;
+    // Here, because every read of the client config comes through this service, the update check's at startup included.
+    clientProperties.selectRegion(preferences.getLogin().getRegion());
 
     configurationReader = objectMapper.readerFor(ClientConfiguration.class);
   }
@@ -123,18 +125,37 @@ public class PreferencesService implements InitializingBean {
     return vaultBaseDirectory != null && !US_ASCII.newEncoder().canEncode(vaultBaseDirectory.toString());
   }
 
-  private ClientConfiguration getRemotePreferences() throws IOException {
+  /** One read at a time, so that the update check and the login screen get the same config. */
+  private synchronized ClientConfiguration getRemotePreferences() throws IOException {
     if (clientConfiguration != null) {
       return clientConfiguration;
     }
 
-    URL url = new URL(clientProperties.getClientConfigUrl());
-    HttpURLConnection urlConnection = (HttpURLConnection) url.openConnection();
+    IOException failure = null;
+    for (String url : clientProperties.inEveryRegion(clientProperties.getClientConfigUrl())) {
+      try {
+        clientConfiguration = readRemotePreferences(url);
+        return clientConfiguration;
+      } catch (IOException e) {
+        log.warn("Could not read remote preferences from `{}`", url, e);
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    throw failure;
+  }
+
+  private ClientConfiguration readRemotePreferences(String address) throws IOException {
+    HttpURLConnection urlConnection = (HttpURLConnection) URI.create(address).toURL().openConnection();
     urlConnection.setConnectTimeout((int) clientProperties.getClientConfigConnectTimeout().toMillis());
+    // Without it a connection that is accepted and then stalls would never give the next address its turn.
+    urlConnection.setReadTimeout((int) clientProperties.getClientConfigReadTimeout().toMillis());
 
     try (Reader reader = new InputStreamReader(urlConnection.getInputStream(), StandardCharsets.UTF_8)) {
-      clientConfiguration = configurationReader.readValue(reader);
-      return clientConfiguration;
+      return configurationReader.readValue(reader);
     }
   }
 

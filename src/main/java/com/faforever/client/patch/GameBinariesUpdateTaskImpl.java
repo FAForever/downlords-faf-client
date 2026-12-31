@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URL;
+import java.net.URI;
 import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -59,6 +59,9 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
       "zlibwapi.dll"
   );
 
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int READ_TIMEOUT_MILLIS = 30_000;
+
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
   private final I18n i18n;
   private final PlatformService platformService;
@@ -66,7 +69,7 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
   private final DataPrefs dataPrefs;
   private final ForgedAlliancePrefs forgedAlliancePrefs;
 
-  private final String fafExeUrl;
+  private final ClientProperties clientProperties;
 
   private Integer version;
   private boolean forReplays;
@@ -84,7 +87,7 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
     this.dataPrefs = dataPrefs;
     this.forgedAlliancePrefs = forgedAlliancePrefs;
 
-    this.fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
+    this.clientProperties = clientProperties;
   }
 
   @Override
@@ -112,21 +115,28 @@ public class GameBinariesUpdateTaskImpl extends CompletableTask<Void> implements
       platformService.setUnixExecutableAndWritableBits(exePath);
       return;
     }
+    // An existing file counts as downloaded, so it only gets its name once it is complete
+    Path tempFile = Files.createTempFile(exePath.getParent(), "download", null);
     ResourceLocks.acquireDownloadLock();
     try {
+      String fafExeUrl = clientProperties.getForgedAlliance().getExeUrl();
       log.debug("Downloading `{}` to `{}`", fafExeUrl, exePath);
-      URLConnection urlConnection = new URL(fafExeUrl).openConnection();
+      URLConnection urlConnection = URI.create(fafExeUrl).toURL().openConnection();
+      urlConnection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
+      urlConnection.setReadTimeout(READ_TIMEOUT_MILLIS);
       try (InputStream inputStream = urlConnection.getInputStream();
-           OutputStream outputStream = Files.newOutputStream(exePath)) {
+           OutputStream outputStream = Files.newOutputStream(tempFile)) {
         ByteCopier.from(inputStream)
             .to(outputStream)
             .totalBytes(urlConnection.getContentLength())
             .listener(this::updateProgress)
             .copy();
       }
+      Files.move(tempFile, exePath, REPLACE_EXISTING);
       platformService.setUnixExecutableAndWritableBits(exePath);
     } finally {
       ResourceLocks.freeDownloadLock();
+      Files.deleteIfExists(tempFile);
     }
   }
 

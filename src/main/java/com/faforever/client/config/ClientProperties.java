@@ -4,18 +4,35 @@ import com.faforever.client.update.ClientConfiguration.OAuthEndpoint;
 import com.faforever.client.update.ClientConfiguration.ServerEndpoints;
 import com.faforever.client.update.ClientConfiguration.SocketEndpoint;
 import com.faforever.client.update.ClientConfiguration.UrlEndpoint;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.web.util.UriUtils;
 
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Data
 @ConfigurationProperties(prefix = "faf-client", ignoreUnknownFields = false)
 public class ClientProperties {
+
+  private static final Pattern NOT_IN_A_PATH = Pattern.compile(
+      "[^\\w\\-.~:/?#@!$&'()*+,;=%]|%(?!\\p{XDigit}{2})");
 
   private String mainWindowTitle = "FAF Client";
   private News news = new News();
@@ -41,10 +58,15 @@ public class ClientProperties {
   private String clientConfigUrl;
   private boolean useRemotePreferences;
   private Duration clientConfigConnectTimeout = Duration.ofSeconds(30);
+  private Duration clientConfigReadTimeout = Duration.ofSeconds(30);
   private String userAgent;
   private Map<String, String> links = new HashMap<>();
   private Map<String, String> helpLinks = new HashMap<>();
   private List<String> vanillaGameHashes = new ArrayList<>();
+  /** The ways to FAF beside the usual addresses. The client config can add more, see {@link #addRegions}. */
+  private volatile List<ServerRegion> regions = new ArrayList<>();
+  @Setter(AccessLevel.NONE)
+  private volatile ServerRegion region = ServerRegion.DIRECT;
 
   @Data
   public static class News {
@@ -155,7 +177,7 @@ public class ClientProperties {
     private String baseUrl;
   }
 
-  public void updateFromEndpoint(ServerEndpoints serverEndpoints) {
+  public synchronized void updateFromEndpoint(ServerEndpoints serverEndpoints) {
     UrlEndpoint user = serverEndpoints.getUser();
     if (user != null) {
       this.user.setBaseUrl(user.getUrl());
@@ -177,6 +199,106 @@ public class ClientProperties {
     if (oauth != null) {
       this.oauth.setBaseUrl(oauth.getUrl());
     }
+
+    applyRegion();
+  }
+
+  /**
+   * Takes that way to FAF's services from now on: moves every address to it. A region that isn't known yet, because the
+   * client config that names it wasn't read, is taken as well.
+   */
+  public synchronized void selectRegion(String id) {
+    if (ServerRegion.isValidId(id) && regions.stream().noneMatch(known -> known.id().equals(id))) {
+      addRegions(List.of(new ServerRegion(id, id)));
+    }
+    region = findRegion(id);
+    applyRegion();
+  }
+
+  /** Adds the regions the client config names, so that a new one doesn't need a new client. */
+  public synchronized void addRegions(Collection<ServerRegion> newRegions) {
+    Map<String, ServerRegion> regionsById = new LinkedHashMap<>();
+    regions.forEach(known -> regionsById.put(known.id(), known));
+    newRegions.stream()
+              .filter(newRegion -> ServerRegion.isValidId(newRegion.id()))
+              .forEach(newRegion -> regionsById.put(newRegion.id(), newRegion));
+    regions = List.copyOf(regionsById.values());
+    region = findRegion(region.id());
+  }
+
+  private ServerRegion findRegion(String id) {
+    return regions.stream().filter(known -> known.id().equals(id)).findFirst().orElse(ServerRegion.DIRECT);
+  }
+
+  /**
+   * The address as the selected region reaches it. The API and the user service hand out the region's addresses
+   * themselves; this is for the others: our own ones, the client config, and what the lobby and the database name.
+   */
+  public String inRegion(String address) {
+    return inRegion(address, region);
+  }
+
+  private String inRegion(String address, ServerRegion region) {
+    return region.localize(address, regions.stream().map(ServerRegion::id).collect(Collectors.toSet()));
+  }
+
+  /**
+   * The address in every region, for what is read while it isn't known which of them the player's network reaches: the
+   * selected region first, then the usual address, then the others.
+   */
+  public Set<String> inEveryRegion(String address) {
+    return Stream.concat(Stream.of(region, ServerRegion.DIRECT), regions.stream())
+                 .map(everyRegion -> inRegion(address, everyRegion))
+                 .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
+
+  /** {@link #inRegion(String)} for a URL. */
+  public URL inRegion(URL url) {
+    if (url == null) {
+      return null;
+    }
+    try {
+      return URI.create(encodePath(inRegion(url.toExternalForm()))).toURL();
+    } catch (IllegalArgumentException | MalformedURLException e) {
+      return url;
+    }
+  }
+
+  /** Encodes what a URI doesn't take, such as the spaces in the database's file names, and keeps what is encoded. */
+  private static String encodePath(String address) {
+    int path = address.indexOf('/', address.indexOf("://") + 3);
+    if (path < 0) {
+      return address;
+    }
+    return address.substring(0, path) + NOT_IN_A_PATH.matcher(address.substring(path)).replaceAll(
+        character -> UriUtils.encode(character.group(), StandardCharsets.UTF_8));
+  }
+
+  private List<String> inRegion(List<String> addresses) {
+    return addresses.stream().map(address -> inRegion(address)).toList();
+  }
+
+  private void applyRegion() {
+    user.setBaseUrl(inRegion(user.getBaseUrl()));
+    api.setBaseUrl(inRegion(api.getBaseUrl()));
+    oauth.setBaseUrl(inRegion(oauth.getBaseUrl()));
+    irc.setHost(inRegion(irc.getHost()));
+    vault.setBaseUrl(inRegion(vault.getBaseUrl()));
+    vault.setMapRulesUrl(inRegion(vault.getMapRulesUrl()));
+    vault.setModRulesUrl(inRegion(vault.getModRulesUrl()));
+    vault.setMapValidationUrl(inRegion(vault.getMapValidationUrl()));
+    vault.setMapDownloadUrlFormat(inRegion(vault.getMapDownloadUrlFormat()));
+    vault.setMapPreviewUrlFormat(inRegion(vault.getMapPreviewUrlFormat()));
+    vault.setReplayDownloadUrlFormat(inRegion(vault.getReplayDownloadUrlFormat()));
+    forgedAlliance.setExeUrl(inRegion(forgedAlliance.getExeUrl()));
+    website.setBaseUrl(inRegion(website.getBaseUrl()));
+    website.setReportUrl(inRegion(website.getReportUrl()));
+    website.setNewsHubUrl(inRegion(website.getNewsHubUrl()));
+    iceAdapter.setDownloadUrlFormats(inRegion(iceAdapter.getDownloadUrlFormats()));
+    juiceIceAdapter.setWindowsDownloadUrlFormats(inRegion(juiceIceAdapter.getWindowsDownloadUrlFormats()));
+    juiceIceAdapter.setLinuxDownloadUrlFormats(inRegion(juiceIceAdapter.getLinuxDownloadUrlFormats()));
+    links.replaceAll((name, url) -> inRegion(url));
+    helpLinks.replaceAll((name, url) -> inRegion(url));
   }
 
   @Data

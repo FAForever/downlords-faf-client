@@ -14,6 +14,7 @@ import com.faforever.client.game.GameService;
 import com.faforever.client.game.NewGameInfo;
 import com.faforever.client.i18n.I18n;
 import com.faforever.client.io.UidService;
+import com.faforever.client.net.ConnectionState;
 import com.faforever.client.notification.NotificationService;
 import com.faforever.client.notification.ServerNotification;
 import com.faforever.client.notification.Severity;
@@ -61,6 +62,7 @@ import io.netty.handler.codec.string.LineSeparator;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,10 +72,13 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.testfx.util.WaitForAsyncUtils;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
+import reactor.netty.Connection;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 import reactor.test.StepVerifier;
@@ -100,8 +105,11 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.core.Is.is;
 import static org.instancio.Instancio.of;
 import static org.instancio.Select.all;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -145,6 +153,7 @@ public class ServerAccessorTest extends ServiceTest {
   private final Flux<String> serverMessagesReceived = serverReceivedSink.asFlux();
   private final Sinks.Many<String> serverSentSink = Sinks.many().unicast().onBackpressureBuffer();
   private DisposableServer disposableServer;
+  private volatile Connection serverConnection;
 
   private MockWebServer mockApi;
 
@@ -204,6 +213,7 @@ public class ServerAccessorTest extends ServiceTest {
     this.disposableServer = HttpServer.create()
                                       .doOnConnection(connection -> {
                                         log.info("New Client connected to server");
+                                        serverConnection = connection;
                                         connection.addHandlerFirst(new LineEncoder(
                                                       LineSeparator.UNIX)) // TODO: This is not working. Raise a bug ticket! Workaround below
                                                   .addHandlerLast(new LineBasedFrameDecoder(1024 * 1024));
@@ -336,6 +346,66 @@ public class ServerAccessorTest extends ServiceTest {
     assertThat(notification.text(), is("foo bar"));
     assertThat(notification.title(), is("Message from Server"));
     verify(i18n).get("messageFromServer");
+  }
+
+  @Test
+  public void testLoginIsSharedAndGivenUpWithTheLastSubscriber() throws Exception {
+    instance.disconnect();
+    // Until then the loss of the connection counts as unexpected and starts a login of its own
+    WaitForAsyncUtils.waitFor(5, TimeUnit.SECONDS, () -> instance.getConnectionState() == ConnectionState.DISCONNECTED);
+    mockApi.takeRequest();
+    mockApi.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    clientProperties.getServer().setRetryDelaySeconds(0);
+    instance.setTimeoutLoginReconnectSeconds(1);
+
+    Disposable first = instance.connectAndLogIn().subscribe();
+    Disposable second = instance.connectAndLogIn().subscribe();
+    assertNotNull(mockApi.takeRequest(5, TimeUnit.SECONDS));
+    first.dispose();
+    second.dispose();
+
+    // Longer than the time after which a login that is still wanted would ask again
+    assertNull(mockApi.takeRequest(2, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testDisconnectEndsTheLoginOfTheAutomaticReconnect() throws Exception {
+    mockApi.takeRequest();
+    mockApi.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    clientProperties.getServer().setRetryDelaySeconds(0);
+    instance.setTimeoutLoginReconnectSeconds(1);
+
+    serverConnection.dispose();
+    assertNotNull(mockApi.takeRequest(5, TimeUnit.SECONDS));
+    instance.disconnect();
+
+    assertNull(mockApi.takeRequest(2, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testDisconnectWhileTheAutomaticReconnectStartsEndsIt() throws Exception {
+    mockApi.takeRequest();
+    mockApi.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    clientProperties.getServer().setRetryDelaySeconds(0);
+    instance.setTimeoutLoginReconnectSeconds(1);
+    CompletableFuture<Void> disconnected = new CompletableFuture<>();
+    doAnswer(_ -> {
+      Thread disconnect = new Thread(() -> {
+        instance.disconnect();
+        disconnected.complete(null);
+      });
+      disconnect.start();
+      // Long enough for a disconnect that doesn't wait for the start of the login
+      disconnect.join(500);
+      return Mono.just(token);
+    }).when(tokenRetriever).getRefreshedTokenValue();
+
+    serverConnection.dispose();
+    disconnected.get(TIMEOUT, TIMEOUT_UNIT);
+
+    // The reconnect may have asked once before it ended; one that is still wanted asks again after a second
+    mockApi.takeRequest(500, TimeUnit.MILLISECONDS);
+    assertNull(mockApi.takeRequest(2, TimeUnit.SECONDS));
   }
 
   @Test

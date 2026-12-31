@@ -1,5 +1,6 @@
 package com.faforever.client.coop;
 
+import com.faforever.client.config.ClientProperties;
 import com.faforever.client.domain.api.CoopMission;
 import com.faforever.client.domain.api.CoopResult;
 import com.faforever.client.domain.api.CoopScenario;
@@ -76,6 +77,7 @@ public class CoopController extends NodeController<Node> {
 
   private static final Predicate<GameInfo> OPEN_COOP_GAMES_PREDICATE = gameInfoBean -> gameInfoBean.getStatus() == GameStatus.OPEN && gameInfoBean.getGameType() == GameType.COOP;
 
+  private final ClientProperties clientProperties;
   private final GameRunner gameRunner;
   private final ReplayService replayService;
   private final GameService gameService;
@@ -334,7 +336,7 @@ public class CoopController extends NodeController<Node> {
   }
 
   public void onWikiButtonClicked() {
-    platformService.showDocument("https://wiki.faforever.com/en/Development/Missions/Mission-Scripting");
+    platformService.showDocument(clientProperties.getHelpLinks().get("missionScripting"));
   }
 
   public void onDiscordHyperLinkClicked() {
