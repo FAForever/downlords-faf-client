@@ -142,11 +142,12 @@ public class FafClientApplication extends Application {
   }
 
   private void closeMainWindow(WindowEvent event) {
-    if (applicationContext.getBean(GameRunner.class).isRunning()) {
+    GameRunner gameRunner = applicationContext.getBean(GameRunner.class);
+    if (gameRunner.isRunning()) {
       I18n i18n = applicationContext.getBean(I18n.class);
       NotificationService notificationService = applicationContext.getBean(NotificationService.class);
       notificationService.addNotification(new ImmediateNotification(i18n.get("exitWarning.title"),
-          i18n.get("exitWarning.message"),
+          i18n.get(gameRunner.matchWaitingProperty().get() ? "exitWarning.matchWaiting" : "exitWarning.message"),
           Severity.WARN,
           List.of(new Action(i18n.get("yes"), Platform::exit), new Action(i18n.get("no"), () -> {})
           )));

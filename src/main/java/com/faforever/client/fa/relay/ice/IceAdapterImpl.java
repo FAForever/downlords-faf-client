@@ -41,11 +41,13 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -517,6 +519,26 @@ public class IceAdapterImpl implements IceAdapter, InitializingBean, DisposableB
   @Override
   public List<String> gameArguments() {
     return iceAdapterProxy == builtInNetwork ? builtInNetwork.gameArguments() : List.of();
+  }
+
+  @Override
+  public boolean canReturn() {
+    return iceAdapterProxy == builtInNetwork && builtInNetwork.canReturn();
+  }
+
+  @Override
+  public Optional<Duration> returnTimeLeft() {
+    return iceAdapterProxy == builtInNetwork ? builtInNetwork.returnTimeLeft() : Optional.empty();
+  }
+
+  @Override
+  public Optional<String> returnRetryReason() {
+    return iceAdapterProxy == builtInNetwork ? builtInNetwork.returnRetryReason() : Optional.empty();
+  }
+
+  @Override
+  public List<String> returnArguments() {
+    return builtInNetwork.returnArguments();
   }
 
   @Override

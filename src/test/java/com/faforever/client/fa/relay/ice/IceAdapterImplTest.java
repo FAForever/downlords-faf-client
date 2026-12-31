@@ -38,8 +38,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -52,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -139,6 +142,28 @@ public class IceAdapterImplTest extends ServiceTest {
 
     verify(builtInNetwork).quit();
     assertEquals(List.of(), instance.gameArguments());
+  }
+
+  @Test
+  public void testAGameCanReturnOnlyWithTheBuiltInNetwork() throws Exception {
+    lenient().when(builtInNetwork.canReturn()).thenReturn(true);
+    lenient().when(builtInNetwork.returnTimeLeft()).thenReturn(Optional.of(Duration.ofMinutes(2)));
+    assertFalse(instance.canReturn());
+    lenient().when(builtInNetwork.returnRetryReason()).thenReturn(Optional.of("Nobody answered."));
+    assertEquals(Optional.empty(), instance.returnTimeLeft());
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+
+    startBuiltIn();
+    when(builtInNetwork.returnArguments()).thenReturn(List.of("/nativenet", "/rejoin"));
+
+    assertTrue(instance.canReturn());
+    assertEquals(Optional.of(Duration.ofMinutes(2)), instance.returnTimeLeft());
+    assertEquals(Optional.of("Nobody answered."), instance.returnRetryReason());
+    assertEquals(List.of("/nativenet", "/rejoin"), instance.returnArguments());
+
+    instance.stop();
+
+    assertFalse(instance.canReturn());
   }
 
   @Test

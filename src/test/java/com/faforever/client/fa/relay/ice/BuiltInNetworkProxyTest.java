@@ -3,6 +3,7 @@ package com.faforever.client.fa.relay.ice;
 import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.mapstruct.IceServerMapper;
 import com.faforever.client.player.PlayerService;
+import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.remote.FafServerAccessor;
 import com.faforever.client.test.ServiceTest;
 import com.faforever.commons.api.dto.CoturnServer;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Timeout;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.testfx.util.WaitForAsyncUtils;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -32,14 +34,18 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -59,15 +65,19 @@ import static org.mockito.Mockito.when;
 public class BuiltInNetworkProxyTest extends ServiceTest {
 
   private static final int WAIT_MILLIS = 5000;
+  private static final int LOAD_MILLIS = 200;
 
   @Mock
   private PlayerService playerService;
   @Mock
   private IceAdapterCallbacks callbacks;
 
+  private final DataPrefs dataPrefs = new DataPrefs();
+
   private BuiltInNetworkProxy instance;
   private Socket game;
   private DataInputStream fromClient;
+  private int offers;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -76,7 +86,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     lenient().when(player.getId()).thenReturn(5);
     lenient().when(playerService.getCurrentPlayer()).thenReturn(player);
 
-    instance = new BuiltInNetworkProxy(playerService, new ObjectMapper());
+    dataPrefs.setBaseDataDirectory(Path.of("faf data"));
+    instance = new BuiltInNetworkProxy(playerService, new ObjectMapper(), dataPrefs);
     instance.setLobbyInitMode("auto");
 
     int port = instance.start(2000, false, callbacks).get();
@@ -283,7 +294,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
     instance.quit();
     instance.start(2001, true, callbacks).get();
 
-    assertEquals(List.of("/nativenet", "/nativenetrelay"), instance.gameArguments());
+    assertEquals(List.of("/nativenet", "/nativenetrelay", "/rejoinoffer"), instance.gameArguments().subList(0, 3));
   }
 
   @Test
@@ -308,7 +319,7 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   public void testAnIceServerListThatCantBeWrittenFailsAndIsNotSent() throws Exception {
     ObjectMapper failing = mock(ObjectMapper.class);
     when(failing.writeValueAsString(any())).thenThrow(new com.fasterxml.jackson.core.JsonGenerationException("broken", (com.fasterxml.jackson.core.JsonGenerator) null));
-    BuiltInNetworkProxy adapter = new BuiltInNetworkProxy(playerService, failing);
+    BuiltInNetworkProxy adapter = new BuiltInNetworkProxy(playerService, failing, dataPrefs);
     int port = adapter.start(2002, false, callbacks).get();
     try (Socket other = new Socket(InetAddress.getLoopbackAddress(), port)) {
       DataInputStream in = new DataInputStream(other.getInputStream());
@@ -343,8 +354,349 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   }
 
   @Test
-  public void testTheGameRunsItsOwnNetwork() {
-    assertEquals(List.of("/nativenet"), instance.gameArguments());
+  public void testTheGameRunsItsOwnNetworkAndOffersAReturn() {
+    assertEquals(FIRST_START, instance.gameArguments());
+  }
+
+  private static final List<String> FIRST_START = List.of("/nativenet", "/rejoinoffer", "/rejoinkeyfile",
+                                                          Path.of("faf data", "rejoin-seat-5.key").toAbsolutePath()
+                                                              .toString(), "/con",
+                                                          "net_PeerFeatures=1;net_RejoinAccept=1;net_SessionSave=0");
+
+  /** The game gets its peers from the lobby server and offers a return: this player has source 1. */
+  private void playMatch() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    instance.connectToPeer("other", 9, true);
+    instance.connectToPeer("left", 12, false);
+    instance.disconnectFromPeer(12);
+    for (String command : List.of("JoinGame", "ConnectToPeer", "ConnectToPeer", "DisconnectFromPeer")) {
+      assertEquals(command, readMessage().getFirst());
+    }
+    offerReturn("1", "3=0,5=1,9=2,12=3");
+  }
+
+  private void offerReturn(Object... args) throws Exception {
+    sendFromGame("RejoinOffer", args);
+    String after = "offer %d".formatted(++offers);
+    sendFromGame("After", after);
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("After", List.of(after));
+  }
+
+  private void reconnectGame() throws IOException {
+    int port = game.getPort();
+    game.close();
+    game = new Socket(InetAddress.getLoopbackAddress(), port);
+    fromClient = new DataInputStream(game.getInputStream());
+  }
+
+  @Test
+  public void testAGameThatMadeNoOfferCantReturn() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+
+    assertFalse(instance.canReturn());
+    assertThrows(IllegalStateException.class, instance::returnArguments);
+  }
+
+  @Test
+  public void testTheOfferIsForTheClientAlone() throws Exception {
+    playMatch();
+
+    assertTrue(instance.canReturn());
+    assertEquals(Optional.of(Duration.ofMinutes(5)), instance.returnTimeLeft());
+    verify(callbacks, never()).onGpgNetMessageReceived(eq("RejoinOffer"), any());
+  }
+
+  @Test
+  public void testAnOfferWithNumbersAsIntsIsTaken() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn(1, "3=0,5=1");
+
+    assertEquals(List.of("/rejoin", "3=0", "1", "0"), rejoinArguments(instance.returnArguments()));
+  }
+
+  @Test
+  public void testAnOfferThatCantBeReadIsIgnored() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    sendFromGame("RejoinOffer");
+    sendFromGame("RejoinOffer", "1");
+    sendFromGame("RejoinOffer", "1", "");
+    sendFromGame("RejoinOffer", "1", "3=0,5");
+    sendFromGame("RejoinOffer", "1", "3=99999999999");
+    sendFromGame("RejoinOffer", "1", "3=0,5=1", "-1");
+    offerReturn("/x", "3=0,5=1");
+
+    assertFalse(instance.canReturn());
+  }
+
+  @Test
+  public void testAMatchWithoutATimeLimitCanAlwaysBeReturnedTo() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "0");
+
+    instance.returnArguments();
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+
+    assertTrue(instance.canReturn());
+    assertEquals(Optional.empty(), instance.returnTimeLeft());
+  }
+
+  /** The game crashes, is started again and loads for a while; it doesn't play yet. */
+  private void crashAndLoad() throws Exception {
+    game.close();
+    instance.returnArguments();
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+    Thread.sleep(LOAD_MILLIS);
+  }
+
+  private void assertTimeLeft(Duration atLeast, Duration atMost) {
+    Duration left = instance.returnTimeLeft().orElseThrow();
+    assertTrue(left.compareTo(atLeast) >= 0 && left.compareTo(atMost) <= 0,
+               "%s is not between %s and %s".formatted(left, atLeast, atMost));
+  }
+
+  @Test
+  public void testTheTimeAwayCountsUntilTheGamePlaysAgain() throws Exception {
+    Duration limit = Duration.ofSeconds(120);
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "120");
+    assertEquals(Optional.of(limit), instance.returnTimeLeft());
+
+    long crashed = System.nanoTime();
+    crashAndLoad();
+    offerReturn("1", "3=0,5=1", "120");
+    Duration longest = Duration.ofNanos(System.nanoTime() - crashed);
+    Duration left = instance.returnTimeLeft().orElseThrow();
+    assertTimeLeft(limit.minus(longest), limit.minusMillis(LOAD_MILLIS));
+
+    // It plays, which costs nothing
+    Thread.sleep(LOAD_MILLIS);
+    assertEquals(Optional.of(left), instance.returnTimeLeft());
+
+    // The second time it crashes once more on the way back
+    crashed = System.nanoTime();
+    crashAndLoad();
+    crashAndLoad();
+    offerReturn("1", "3=0,5=1", "120");
+    longest = longest.plusNanos(System.nanoTime() - crashed);
+    assertTimeLeft(limit.minus(longest), limit.minusMillis(3 * LOAD_MILLIS));
+  }
+
+  @Test
+  public void testAGameThatMakesNoOfferAfterItsReturnIsStillAway() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "1");
+
+    crashAndLoad();
+    WaitForAsyncUtils.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS, () -> !instance.canReturn());
+
+    assertEquals(Optional.of(Duration.ZERO), instance.returnTimeLeft());
+  }
+
+  @Test
+  public void testAnOfferDuringTheMatchKeepsTheTimeLeft() throws Exception {
+    playMatch();
+    offerReturn("1", "3=0,5=1,9=2", "120");
+
+    assertEquals(Optional.of(Duration.ofMinutes(5)), instance.returnTimeLeft());
+  }
+
+  @Test
+  public void testAPlayerWhoIsNotInTheLastOfferIsLeftOut() throws Exception {
+    playMatch();
+    offerReturn("1", "5=1,9=2");
+
+    assertEquals(List.of("/rejoin", "9=2", "1", "0"), rejoinArguments(instance.returnArguments()));
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+    assertEquals("CreateLobby", readMessage().getFirst());
+    assertEquals(List.of("ConnectToPeer", "other", 9, 1), readMessage());
+
+    offerReturn("1", "5=1");
+    assertFalse(instance.canReturn());
+  }
+
+  @Test
+  public void testAMatchThatWaitedLongEnoughIsNotReturnedTo() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "1");
+
+    game.close();
+    WaitForAsyncUtils.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS, () -> !instance.canReturn());
+
+    assertThrows(IllegalStateException.class, instance::returnArguments);
+  }
+
+  @Test
+  public void testWithNoOtherPlayerLeftThereIsNothingToReturnTo() throws Exception {
+    playMatch();
+    instance.disconnectFromPeer(3);
+    assertTrue(instance.canReturn());
+    instance.disconnectFromPeer(9);
+
+    assertFalse(instance.canReturn());
+  }
+
+  @Test
+  public void testAnOfferForNobodyElseClosesTheWayBack() throws Exception {
+    playMatch();
+    assertTrue(instance.canReturn());
+    offerReturn("1", "5=1", "300");
+
+    assertFalse(instance.canReturn());
+    assertThrows(IllegalStateException.class, instance::returnArguments);
+  }
+
+  @Test
+  public void testADecidedMatchIsNotReturnedTo() throws Exception {
+    playMatch();
+    sendFromGame("GameEnded");
+
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("GameEnded", List.of());
+    assertFalse(instance.canReturn());
+  }
+
+  private static List<String> rejoinArguments(List<String> arguments) {
+    return arguments.subList(arguments.indexOf("/rejoin"), arguments.size());
+  }
+
+  @Test
+  public void testAReturnStartsWithTheFirstStartsArgumentsAndThePlayersStillThere() throws Exception {
+    playMatch();
+
+    List<String> arguments = instance.returnArguments();
+
+    assertEquals(FIRST_START, arguments.subList(0, FIRST_START.size()));
+    assertEquals(List.of("/rejoin", "3=0,9=2", "1", "0"), rejoinArguments(arguments));
+  }
+
+  @Test
+  public void testAGameThatIsBackGetsItsLobbyAndPeersAgainWithoutAsking() throws Exception {
+    playMatch();
+    instance.returnArguments();
+    reconnectGame();
+
+    assertEquals(List.of("IceServers", "[]"), readMessage());
+    assertEquals(List.of("CreateLobby", 1, 0, "junit", 5, 1), readMessage());
+    assertEquals(List.of("JoinGame", "host", 3), readMessage());
+    assertEquals(List.of("ConnectToPeer", "other", 9, 1), readMessage());
+
+    instance.iceMsg(9, "{}");
+    assertEquals(List.of("IceMsg", 9, "{}"), readMessage());
+    sendFromGame("IceMsg", 9, "{\"back\":1}");
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("IceMsg", List.of(9, "{\"back\":1}"));
+  }
+
+  @Test
+  public void testOnlyOneGameComesBackPerReturn() throws Exception {
+    playMatch();
+    int port = game.getPort();
+    game.close();
+    try (Socket stranger = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      stranger.setSoTimeout(WAIT_MILLIS);
+      assertEquals(-1, stranger.getInputStream().read());
+    }
+
+    instance.returnArguments();
+    reconnectGame();
+    assertEquals("IceServers", readMessage().getFirst());
+    try (Socket second = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      second.setSoTimeout(WAIT_MILLIS);
+      assertEquals(-1, second.getInputStream().read());
+    }
+  }
+
+  @Test
+  public void testAGameThatCrashesAgainCanReturnAgain() throws Exception {
+    playMatch();
+    for (int i = 0; i < 2; i++) {
+      assertEquals(List.of("/rejoin", "3=0,9=2", "1", "0"), rejoinArguments(instance.returnArguments()));
+      reconnectGame();
+      for (String command : List.of("IceServers", "CreateLobby", "JoinGame", "ConnectToPeer")) {
+        assertEquals(command, readMessage().getFirst());
+      }
+    }
+  }
+
+  /** The game crashes, is started again and connects, but isn't let back in; its message box stays open. */
+  private void failReturn(Object... args) throws Exception {
+    crashAndLoad();
+    sendFromGame("RejoinFailed", args);
+    String after = "offer %d".formatted(++offers);
+    sendFromGame("After", after);
+    verify(callbacks, timeout(WAIT_MILLIS)).onGpgNetMessageReceived("After", List.of(after));
+  }
+
+  @Test
+  public void testAReturnThatMayWorkLaterCanBeTriedAgain() throws Exception {
+    playMatch();
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+
+    failReturn("0", "Not every player answered.");
+
+    assertTrue(instance.canReturn());
+    assertEquals(Optional.of("Not every player answered."), instance.returnRetryReason());
+    verify(callbacks, never()).onGpgNetMessageReceived(eq("RejoinFailed"), any());
+
+    // The second try fails otherwise: the reason was the first one's
+    crashAndLoad();
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+    assertTrue(instance.canReturn());
+  }
+
+  @Test
+  public void testAReturnThatFailedForGoodClosesTheWayBack() throws Exception {
+    playMatch();
+
+    failReturn("1", "A player voted to eject you, so you cannot take your seat back.");
+
+    assertFalse(instance.canReturn());
+    assertEquals(Optional.empty(), instance.returnRetryReason());
+  }
+
+  @Test
+  public void testAFailedReturnThatCantBeReadIsForGood() throws Exception {
+    playMatch();
+
+    failReturn();
+
+    assertFalse(instance.canReturn());
+  }
+
+  @Test
+  public void testTheTimeAwayGoesOnWhileAFailedReturnIsShown() throws Exception {
+    gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "3");
+    failReturn("0", "Not every player answered.");
+    assertTrue(instance.canReturn());
+    Duration left = instance.returnTimeLeft().orElseThrow();
+
+    Thread.sleep(LOAD_MILLIS);
+    assertTimeLeft(Duration.ZERO, left.minusMillis(LOAD_MILLIS));
+
+    WaitForAsyncUtils.waitFor(WAIT_MILLIS, TimeUnit.MILLISECONDS, () -> !instance.canReturn());
+  }
+
+  @Test
+  public void testTheNextGameKnowsNothingOfTheOneBefore() throws Exception {
+    playMatch();
+    instance.quit();
+    assertFalse(instance.canReturn());
+
+    instance.start(2008, false, callbacks).get();
+    instance.joinGame("host", 3);
+
+    assertFalse(instance.canReturn());
   }
 
   @Test
@@ -469,6 +821,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
   @Test
   public void testAGameThatStopsReadingHasItsConnectionClosed() throws Exception {
     gameConnected();
+    instance.joinGame("host", 3);
+    offerReturn("1", "3=0,5=1", "120");
     String bigMessage = "x".repeat(8 * 1024);
     // Far more than the queue and the socket buffers hold together, none of it read.
     int sent = 5 * BuiltInNetworkProxy.MAX_QUEUED_MESSAGES;
@@ -488,6 +842,8 @@ public class BuiltInNetworkProxyTest extends ServiceTest {
       // Closed with unread data: Windows resets the connection instead of ending it.
     }
     assertTrue(received < (long) sent * bigMessage.length(), "received " + received + " bytes");
+    // The time away runs from here
+    assertTrue(instance.returnTimeLeft().orElseThrow().compareTo(Duration.ofSeconds(120)) < 0);
   }
 
   /** How the start ended: its exception as thrown, or null when it succeeded. */

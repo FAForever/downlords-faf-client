@@ -4,6 +4,7 @@ import com.faforever.client.builders.GameParametersBuilder;
 import com.faforever.client.builders.PlayerInfoBuilder;
 import com.faforever.client.game.error.GameLaunchException;
 import com.faforever.client.logging.LoggingService;
+import com.faforever.client.domain.server.PlayerInfo;
 import com.faforever.client.player.PlayerService;
 import com.faforever.client.preferences.DataPrefs;
 import com.faforever.client.preferences.ForgedAlliancePrefs;
@@ -16,8 +17,12 @@ import org.mockito.Spy;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +60,21 @@ public class ForgedAllianceLaunchServiceTest extends ServiceTest {
 
     verify(playerService).getCurrentPlayer();
     verify(loggingService).getNewGameLogFile(gameParameters.uid());
+  }
+
+  @Test
+  public void testReturnToGameOnline() throws Exception {
+    PlayerInfo player = PlayerInfoBuilder.create().defaultValues().get();
+    GameParameters gameParameters = GameParametersBuilder.create().defaultValues().get();
+
+    GameLaunchException exception = assertThrows(GameLaunchException.class,
+                                                 () -> instance.returnToOnlineGame(player, gameParameters, 0, 0,
+                                                                                   List.of("/rejoin")));
+
+    assertEquals("game.start.couldNotStart", exception.getI18nKey());
+    verify(playerService, never()).getCurrentPlayer();
+    verify(loggingService).getNewReturnedGameLogFile(gameParameters.uid());
+    verify(loggingService, never()).getNewGameLogFile(anyInt());
   }
 
   @Test

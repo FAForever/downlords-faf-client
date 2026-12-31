@@ -54,33 +54,42 @@ public class ForgedAllianceLaunchService {
   }
 
   public Process launchOnlineGame(GameParameters gameParameters, int gpgPort, int replayPort, List<String> networkArgs) {
-    PlayerInfo currentPlayer = playerService.getCurrentPlayer();
+    return launchOnlineGame(playerService.getCurrentPlayer(), gameParameters, gpgPort, replayPort, networkArgs,
+                            loggingService.getNewGameLogFile(gameParameters.uid()));
+  }
 
-    Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(currentPlayer.getLeaderboardRatings()).map(
+  /** Starts a crashed online game again, to go on in its match as the player who played it. */
+  public Process returnToOnlineGame(PlayerInfo player, GameParameters gameParameters, int gpgPort, int replayPort,
+                                    List<String> networkArgs) {
+    return launchOnlineGame(player, gameParameters, gpgPort, replayPort, networkArgs,
+                            loggingService.getNewReturnedGameLogFile(gameParameters.uid()));
+  }
+
+  private Process launchOnlineGame(PlayerInfo player, GameParameters gameParameters, int gpgPort, int replayPort,
+                                   List<String> networkArgs, Path logFile) {
+    Optional<LeaderboardRating> leaderboardRating = Optional.ofNullable(player.getLeaderboardRatings()).map(
                                                                     rating -> rating.get(gameParameters.leaderboard()));
 
     double mean = leaderboardRating.map(LeaderboardRating::mean).orElse(0d);
     double deviation = leaderboardRating.map(LeaderboardRating::deviation).orElse(0d);
 
-    int uid = gameParameters.uid();
-
-    LaunchCommandBuilder commandBuilder = defaultLaunchCommand().uid(uid)
+    LaunchCommandBuilder commandBuilder = defaultLaunchCommand().uid(gameParameters.uid())
                                                                 .faction(gameParameters.faction())
                                                                 .mapPosition(gameParameters.mapPosition())
                                                                 .expectedPlayers(gameParameters.expectedPlayers())
                                                                 .team(gameParameters.team())
                                                                 .gameOptions(gameParameters.gameOptions())
                                                                 .additionalArgs(gameParameters.additionalArgs())
-                                                                .clan(currentPlayer.getClan())
-                                                                .country(currentPlayer.getCountry())
-                                                                .username(currentPlayer.getUsername())
-                                                                .numberOfGames(currentPlayer.getNumberOfGames())
+                                                                .clan(player.getClan())
+                                                                .country(player.getCountry())
+                                                                .username(player.getUsername())
+                                                                .numberOfGames(player.getNumberOfGames())
                                                                 .mean(mean)
                                                                 .localGpgPort(gpgPort)
                                                                 .networkArgs(networkArgs)
                                                                 .localReplayPort(replayPort)
                                                                 .deviation(deviation)
-                                                                .logFile(loggingService.getNewGameLogFile(uid));
+                                                                .logFile(logFile);
 
     League league = gameParameters.league();
     if (league != null) {

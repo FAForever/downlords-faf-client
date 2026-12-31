@@ -44,11 +44,15 @@ import com.faforever.client.ui.StageHolder;
 import com.faforever.client.util.ConcurrentUtil;
 import com.faforever.client.util.MaskPatternLayout;
 import com.faforever.client.util.RatingUtil;
+import com.faforever.client.util.TimeService;
 import com.faforever.commons.lobby.GameJoinFailedException;
 import com.faforever.commons.lobby.GameLaunchResponse;
+import com.faforever.commons.lobby.GameStatus;
 import com.faforever.commons.lobby.NoticeInfo;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Uninterruptibles;
 import jakarta.annotation.Nullable;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -57,19 +61,25 @@ import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.value.ObservableValue;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.layout.Region;
+import javafx.util.Subscription;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +90,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.faforever.client.game.KnownFeaturedMod.FAF;
 import static com.faforever.client.game.KnownFeaturedMod.TUTORIALS;
@@ -94,6 +106,26 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 @Slf4j
 @RequiredArgsConstructor
 public class GameRunner implements InitializingBean {
+
+  /** How the wait for a player whose game crashed in a running match ends. */
+  private enum SeatDecision {RETURN, GIVE_UP, MATCH_OVER, TOO_LATE}
+
+  /** What starts an online game, also when it goes on in its match after a crash. */
+  private record OnlineGame(GameParameters parameters, int gpgPort, int replayPort, PlayerInfo player) {}
+
+  /**
+   * The seat in a match without a time limit of its own. The other players' games wait for a lost player for less, and
+   * the server holds the match's results back while a player is still in it.
+   */
+  private static final Duration SEAT_HELD_WITHOUT_LIMIT = Duration.ofMinutes(5);
+  private static final Duration SEND_TIME = Duration.ofMillis(250);
+  /** What the server says, in a plain notice, when it can't restore the session of a match. */
+  private static final List<String> SESSION_GONE = List.of("The game you were connected to no longer exists",
+                                                           "The game you were connected to is no longer available",
+                                                           "You are not part of this game");
+  /** What the game writes to its log once it plays in its match again, or when it can't. */
+  private static final String RETURNED_LOG_LINE = "REJOIN: caught up";
+  private static final Pattern RETURN_REFUSED_PATTERN = Pattern.compile("REJOIN: refused: (.+)");
 
   private final FafServerAccessor fafServerAccessor;
   private final ForgedAllianceLaunchService forgedAllianceLaunchService;
@@ -122,6 +154,7 @@ public class GameRunner implements InitializingBean {
   private final LogAnalyzerService logAnalyzerService;
   private final TaskService taskService;
   private final DesyncReportService desyncReportService;
+  private final TimeService timeService;
 
   private final MaskPatternLayout logMasker = new MaskPatternLayout();
   private final SimpleObjectProperty<Integer> runningGameId = new SimpleObjectProperty<>();
@@ -130,20 +163,29 @@ public class GameRunner implements InitializingBean {
   private final ReadOnlyObjectWrapper<GameInfo> runningGame = new ReadOnlyObjectWrapper<>();
   private final ReadOnlyBooleanWrapper running = new ReadOnlyBooleanWrapper();
   private final ReadOnlyObjectWrapper<Long> pid = new ReadOnlyObjectWrapper<>();
+  /** Whether the game crashed in a match that goes on, and the player hasn't returned or given up yet. */
+  private final ReadOnlyBooleanWrapper matchWaiting = new ReadOnlyBooleanWrapper();
+  /** Until when the player can return to that match. */
+  private final ReadOnlyObjectWrapper<Instant> matchWaitsUntil = new ReadOnlyObjectWrapper<>();
 
   private CompletableFuture<Void> matchmakerFuture;
   private CompletableFuture<Void> customGameFuture;
-  private boolean gameKilled;
+  private volatile boolean gameKilled;
+  private volatile CompletableFuture<SeatDecision> seatDecision = completedFuture(SeatDecision.GIVE_UP);
+  private volatile ImmediateNotification returnQuestion;
 
   @Override
   public void afterPropertiesSet() {
     runningGame.bind(runningGameId.flatMap(gameService::observeByUid));
 
-    running.bind(process.flatMap(process -> {
+    ObservableValue<Boolean> processAlive = process.flatMap(process -> {
       BooleanProperty isAlive = new SimpleBooleanProperty(process.isAlive());
       process.onExit().thenRunAsync(() -> isAlive.set(false), fxApplicationThreadExecutor);
       return isAlive;
-    }));
+    });
+    // A player whose match waits is still in that game, for the server as well.
+    running.bind(Bindings.createBooleanBinding(
+        () -> matchWaiting.get() || Boolean.TRUE.equals(processAlive.getValue()), processAlive, matchWaiting));
 
     pid.bind(process.flatMap(process -> {
       ObjectProperty<Long> pid = new SimpleObjectProperty<>(process.isAlive() ? process.pid() : null);
@@ -168,6 +210,13 @@ public class GameRunner implements InitializingBean {
                      .subscribe();
 
 
+    // The seat belongs to the player who crashed: nobody returns to it signed out or with another account
+    playerService.currentPlayerProperty().subscribe((oldPlayer, newPlayer) -> {
+      if (matchWaiting.get() && !Objects.equals(oldPlayer, newPlayer)) {
+        giveUpMatch();
+      }
+    });
+
     fafServerAccessor.connectionStateProperty().subscribe((oldState, newState) -> {
       if (isRunning() && newState == ConnectionState.CONNECTED && oldState != ConnectionState.CONNECTED) {
         fafServerAccessor.restoreGameSession(runningGameId.get());
@@ -177,6 +226,33 @@ public class GameRunner implements InitializingBean {
 
   public ReadOnlyBooleanProperty runningProperty() {
     return running.getReadOnlyProperty();
+  }
+
+  public ReadOnlyBooleanProperty matchWaitingProperty() {
+    return matchWaiting.getReadOnlyProperty();
+  }
+
+  public ReadOnlyObjectProperty<Instant> matchWaitsUntilProperty() {
+    return matchWaitsUntil.getReadOnlyProperty();
+  }
+
+  /** Starts the crashed game again, to go on in the match that waits. */
+  public void returnToMatch() {
+    seatDecision.complete(SeatDecision.RETURN);
+  }
+
+  /** Leaves the match that waits, as if the player had quit the game. */
+  public void giveUpMatch() {
+    seatDecision.complete(SeatDecision.GIVE_UP);
+  }
+
+  /** The server hears that the player left before the connection to it closes with the other services. */
+  @EventListener(ContextClosedEvent.class)
+  public void onClientClosing() {
+    if (seatDecision.complete(SeatDecision.GIVE_UP)) {
+      // Nothing says when the message has left, and what hasn't left when the connection closes is lost
+      Uninterruptibles.sleepUninterruptibly(SEND_TIME);
+    }
   }
 
   @VisibleForTesting
@@ -199,20 +275,11 @@ public class GameRunner implements InitializingBean {
                                                                                   () -> startIceAdapter(uid));
 
     return CompletableFuture.allOf(downloadMapFuture, loadLeagueInfoFuture, runReplayServerFuture, runIceAdapterFuture)
-                            .thenApply(_ -> gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()))
-                            .thenApply(parameters -> launchOnlineGame(parameters, runIceAdapterFuture.join(),
-                                                                      runReplayServerFuture.join()))
-                            .whenCompleteAsync((process, _) -> {
-                              if (process != null) {
-                                this.process.set(process);
-                                runningGameId.set(uid);
-                              }
-                            }, fxApplicationThreadExecutor)
-                            .thenCompose(Process::onExit)
-                            .thenAccept(finishedProcess -> {
-                              handleTermination(finishedProcess);
-                              offerDesyncReport(uid, playerId);
-                            })
+                            .thenApply(_ -> new OnlineGame(
+                                gameMapper.map(gameLaunchResponse, loadLeagueInfoFuture.join()),
+                                runIceAdapterFuture.join(), runReplayServerFuture.join(), player))
+                            .thenCompose(game -> playOnlineGame(launchOnlineGame(game), game, false))
+                            .thenRun(() -> offerDesyncReport(uid, playerId))
                             .whenComplete((_, _) -> {
                               iceAdapter.stop();
                               replayServer.stop();
@@ -221,7 +288,148 @@ public class GameRunner implements InitializingBean {
                             .whenCompleteAsync((_, _) -> {
                               process.set(null);
                               runningGameId.set(null);
+                              matchWaiting.set(false);
                             }, fxApplicationThreadExecutor);
+  }
+
+  /** Completes once the player has left the game for good: a game that crashed in a running match can be returned to. */
+  private CompletableFuture<Void> playOnlineGame(Process process, OnlineGame game, boolean returned) {
+    return CompletableFuture.runAsync(() -> {
+                              this.process.set(process);
+                              runningGameId.set(game.parameters().uid());
+                              matchWaiting.set(false);
+                              if (gameKilled) {
+                                process.destroy();
+                              }
+                            }, fxApplicationThreadExecutor)
+                            .thenCompose(_ -> process.onExit())
+                            .thenCompose(finishedProcess -> {
+                              // A return that failed ends the game normally, but it may work the next time
+                              Optional<String> retryReason = iceAdapter.returnRetryReason();
+                              boolean cutOff = finishedProcess.exitValue() != 0 || retryReason.isPresent();
+                              if (gameKilled || !cutOff || !isPlayerOf(game) || !iceAdapter.canReturn()) {
+                                handleTermination(finishedProcess, returned);
+                                return completedFuture(null);
+                              }
+                              return holdSeat(game, finishedProcess, iceAdapter.returnTimeLeft(), retryReason).thenCompose(
+                                  decision -> decision == SeatDecision.RETURN ? resumeOnlineGame(game)
+                                                                              : completedFuture(null));
+                            });
+  }
+
+  /** False once that player has signed out, also if another one signed in. */
+  private boolean isPlayerOf(OnlineGame game) {
+    return Objects.equals(game.player(), playerService.getCurrentPlayer());
+  }
+
+  private CompletableFuture<Void> resumeOnlineGame(OnlineGame game) {
+    return CompletableFuture.supplyAsync(() -> relaunchOnlineGame(game))
+                            .thenCompose(process -> process == null ? completedFuture(null)
+                                                                    : playOnlineGame(process, game, true));
+  }
+
+  /**
+   * Keeps the player's seat in the match the game crashed in, and asks whether to return, or to try again after a
+   * return that failed. Nothing tells the server that the player left until the seat is given up, the match is over or
+   * it no longer waits.
+   */
+  private CompletableFuture<SeatDecision> holdSeat(OnlineGame game, Process crashedProcess,
+                                                   Optional<Duration> timeLeft, Optional<String> retryReason) {
+    CompletableFuture<SeatDecision> decision = new CompletableFuture<>();
+    seatDecision = decision;
+    Duration seatHeld = timeLeft.orElse(SEAT_HELD_WITHOUT_LIMIT);
+    Instant waitsUntil = Instant.now().plus(seatHeld);
+    fxApplicationThreadExecutor.execute(() -> {
+      matchWaitsUntil.set(waitsUntil);
+      matchWaiting.set(true);
+      // Signing out gives up only a match that already waits
+      if (!isPlayerOf(game)) {
+        decision.complete(SeatDecision.GIVE_UP);
+      }
+    });
+    if (gameKilled) {
+      decision.complete(SeatDecision.GIVE_UP);
+    }
+
+    Optional<String> logFileContent = finishGameLog(crashedProcess, loggingService.getMostRecentGameLogFile());
+    fxApplicationThreadExecutor.execute(() -> {
+      GameInfo match = getRunningGame();
+      Subscription matchEnd = watchMatchEnd(game.player(), decision);
+      if (!decision.isDone()) {
+        String title = i18n.get(retryReason.isPresent() ? "game.return.failedTitle" : "game.return.title");
+        String message = i18n.get("game.return.message", timeService.asShortTime(waitsUntil));
+        returnQuestion = new ImmediateNotification(title,
+                                                   retryReason.map(reason -> reason + "\n\n" + message).orElse(message),
+                                                   WARN,
+                                                   List.of(new Action(i18n.get("game.return.return"),
+                                                                      this::returnToMatch),
+                                                           new Action(i18n.get("game.return.notNow")),
+                                                           new Action(i18n.get("game.return.giveUp"),
+                                                                      this::giveUpMatch)),
+                                                   getAnalysisButtonIfNecessary(logFileContent).orElse(null));
+        notificationService.addNotification(returnQuestion);
+      }
+      decision.whenCompleteAsync((result, _) -> {
+        matchEnd.unsubscribe();
+        if (returnQuestion != null) {
+          notificationService.removeNotification(returnQuestion);
+          returnQuestion = null;
+        }
+        if (result == SeatDecision.MATCH_OVER) {
+          notifySeatLost("game.return.matchOver", match);
+        } else if (result == SeatDecision.TOO_LATE) {
+          notifySeatLost("game.return.tooLate", match);
+        }
+      }, fxApplicationThreadExecutor);
+    });
+
+    return decision.completeOnTimeout(SeatDecision.TOO_LATE, seatHeld.toMillis(), TimeUnit.MILLISECONDS);
+  }
+
+  /**
+   * The match is over when the server closes it or when no other player is left in it. Its game object is a new one
+   * after the connection to the server was lost for a while. If it ended meanwhile there is none, and the server says
+   * so when the reconnected client asks for its session. A match that is only missing may still run: the server lists
+   * no match that is for friends or for other ratings.
+   */
+  private Subscription watchMatchEnd(PlayerInfo player, CompletableFuture<SeatDecision> decision) {
+    Set<Integer> onlyThisPlayer = player == null ? null : Set.of(player.getId());
+    return Subscription.combine(runningGame.flatMap(GameInfo::statusProperty).subscribe(status -> {
+      if (status == GameStatus.CLOSED) {
+        decision.complete(SeatDecision.MATCH_OVER);
+      }
+    }), runningGame.flatMap(GameInfo::allPlayersInGameProperty).subscribe(players -> {
+      if (players != null && players.equals(onlyThisPlayer)) {
+        decision.complete(SeatDecision.MATCH_OVER);
+      }
+    }), fafServerAccessor.getEvents(NoticeInfo.class)
+                         .filter(notice -> notice.getText() != null && SESSION_GONE.stream()
+                                                                                   .anyMatch(
+                                                                                       notice.getText()::startsWith))
+                         .subscribe(_ -> decision.complete(SeatDecision.MATCH_OVER))::dispose);
+  }
+
+  private void notifySeatLost(String messageKey, @Nullable GameInfo match) {
+    notificationService.addNotification(
+        new PersistentNotification(i18n.get(messageKey, match == null ? "" : match.getTitle()), Severity.INFO));
+  }
+
+  /** While a match waits, the player decides about it first: the server takes nobody into a second game. */
+  private void warnGameRunning() {
+    if (!askAboutWaitingMatch()) {
+      notificationService.addImmediateWarnNotification("game.gameRunning");
+    }
+  }
+
+  /** Shows the question whether to return to the match that waits again. False if no match waits. */
+  public boolean askAboutWaitingMatch() {
+    ImmediateNotification question = returnQuestion;
+    if (question == null) {
+      return false;
+    }
+    notificationService.removeNotification(question);
+    notificationService.addNotification(question);
+    return true;
   }
 
   @VisibleForTesting
@@ -247,7 +455,7 @@ public class GameRunner implements InitializingBean {
 
     if (isRunning()) {
       log.info("Game is running, ignoring host request");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
+      warnGameRunning();
       return;
     }
 
@@ -290,7 +498,7 @@ public class GameRunner implements InitializingBean {
 
     if (isRunning()) {
       log.info("Game is running, ignoring join request");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
+      warnGameRunning();
       return;
     }
 
@@ -360,7 +568,7 @@ public class GameRunner implements InitializingBean {
   public void startSearchMatchmaker() {
     if (isRunning()) {
       log.info("Game is running, ignoring matchmaking search request");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
+      warnGameRunning();
       return;
     }
 
@@ -414,11 +622,31 @@ public class GameRunner implements InitializingBean {
     return matchmakerFuture != null && !matchmakerFuture.isDone();
   }
 
-  private Process launchOnlineGame(GameParameters gameParameters, Integer gpgPort, Integer replayPort) {
+  /** Null if the game wasn't started, which leaves the match. */
+  private Process relaunchOnlineGame(OnlineGame game) {
+    if (!isPlayerOf(game)) {
+      log.info("Not returning to game {}: its player has signed out", game.parameters().uid());
+      return null;
+    }
+    log.info("Starting the crashed game again to return to game {}", game.parameters().uid());
+    fafServerAccessor.setPingIntervalSeconds(5);
+    fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
+    try {
+      return forgedAllianceLaunchService.returnToOnlineGame(game.player(), game.parameters(), game.gpgPort(),
+                                                            game.replayPort(), iceAdapter.returnArguments());
+    } catch (RuntimeException e) {
+      log.error("The crashed game could not be started again", e);
+      notificationService.addImmediateErrorNotification(e, "game.start.couldNotStart");
+      return null;
+    }
+  }
+
+  private Process launchOnlineGame(OnlineGame game) {
     fafServerAccessor.setPingIntervalSeconds(5);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(5);
     gameKilled = false;
-    return forgedAllianceLaunchService.launchOnlineGame(gameParameters, gpgPort, replayPort, iceAdapter.gameArguments());
+    return forgedAllianceLaunchService.launchOnlineGame(game.parameters(), game.gpgPort(), game.replayPort(),
+                                                        iceAdapter.gameArguments());
   }
 
   private CompletableFuture<Integer> startIceAdapter(int uid) {
@@ -443,12 +671,43 @@ public class GameRunner implements InitializingBean {
   }
 
   private void handleTermination(Process finishedProcess) {
+    handleTermination(finishedProcess, false);
+  }
+
+  private void handleTermination(Process finishedProcess, boolean returned) {
+    int exitCode = finishedProcess.exitValue();
+    Optional<Path> logFilePath = loggingService.getMostRecentGameLogFile();
+    Optional<String> logFileContent = finishGameLog(finishedProcess, logFilePath);
+
+    if (!gameKilled) {
+      if (exitCode != 0) {
+        alertOnBadExit(exitCode, logFilePath, logFileContent);
+      } else if (returned && logFileContent.filter(content -> content.contains(RETURNED_LOG_LINE)).isEmpty()) {
+        // A game that wasn't let back into its match ends normally too
+        notifyReturnFailed(logFileContent.orElse(""));
+      } else if (notificationPrefs.isAfterGameReviewEnabled()) {
+        askForGameRate();
+      }
+    }
+  }
+
+  /** The game shows its reason only until its window closes. */
+  private void notifyReturnFailed(String logFileContent) {
+    GameInfo match = getRunningGame();
+    String title = match == null ? "" : match.getTitle();
+    Matcher refusal = RETURN_REFUSED_PATTERN.matcher(logFileContent);
+    if (refusal.find()) {
+      notificationService.addImmediateWarnNotification("game.return.refused", title, refusal.group(1));
+    } else {
+      notificationService.addImmediateWarnNotification("game.return.failed", title);
+    }
+  }
+
+  private Optional<String> finishGameLog(Process finishedProcess, Optional<Path> logFilePath) {
     fafServerAccessor.setPingIntervalSeconds(25);
     fafServerAccessor.setTimeoutLoginReconnectSeconds(30);
-    int exitCode = finishedProcess.exitValue();
-    log.info("Forged Alliance terminated with exit code {}", exitCode);
-    Optional<Path> logFilePath = loggingService.getMostRecentGameLogFile();
-    Optional<String> logFileContent = logFilePath.map(file -> {
+    log.info("Forged Alliance terminated with exit code {}", finishedProcess.exitValue());
+    return logFilePath.map(file -> {
       try {
         final String logFileText = logMasker.maskMessage(Files.readString(file));
         Files.writeString(file, logFileText);
@@ -458,14 +717,6 @@ public class GameRunner implements InitializingBean {
         return null;
       }
     });
-
-    if (!gameKilled) {
-      if (exitCode != 0) {
-        alertOnBadExit(exitCode, logFilePath, logFileContent);
-      } else if (notificationPrefs.isAfterGameReviewEnabled()) {
-        askForGameRate();
-      }
-    }
   }
 
   /** The report belongs to the account that played the game, so it is left alone if another one is signed in now. */
@@ -539,13 +790,14 @@ public class GameRunner implements InitializingBean {
       gameKilled = true;
       log.info("ForgedAlliance still running, destroying process");
       process.get().destroy();
+      giveUpMatch();
     }
   }
 
   public void launchTutorial(MapVersion mapVersion, String technicalMapName) {
     if (isRunning()) {
       log.info("Game is running, ignoring tutorial launch");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
+      warnGameRunning();
       return;
     }
 
@@ -583,7 +835,7 @@ public class GameRunner implements InitializingBean {
   public void startOffline() {
     if (isRunning()) {
       log.info("Game is running, ignoring start offline request");
-      notificationService.addImmediateWarnNotification("game.gameRunning");
+      warnGameRunning();
       return;
     }
 

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -32,7 +33,7 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class LoggingService implements InitializingBean {
 
-  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*)?.log");
+  private static final Pattern GAME_LOG_PATTERN = Pattern.compile("game((_\\d+)?_\\d*(_return\\d+)?)?.log");
   private static final Pattern REPLAY_LOG_PATTERN = Pattern.compile("replay((_\\d+)?_\\d*)?.log");
   private static final Pattern JUICE_ICE_ADAPTER_LOG_PATTERN = Pattern.compile("juice-ice-adapter-.*\\.log");
   private static final int NUMBER_GAME_LOGS_STORED = 10;
@@ -74,6 +75,18 @@ public class LoggingService implements InitializingBean {
   }
 
   public Path getNewGameLogFile(int gameUID) {return getNewLogFile(gameUID, GAME_LOG_PATTERN);}
+
+  /** For a game that goes on after a crash: a file of its own for every return, so the logs of the crashes stay. */
+  public Path getNewReturnedGameLogFile(int gameUID) {
+    Path gameLogFile = getNewGameLogFile(gameUID);
+    return IntStream.iterate(1, number -> number + 1)
+                    .mapToObj(number -> gameLogFile.resolveSibling(
+                        gameLogFile.getFileName().toString().replace(".log", "_return%d.log".formatted(number))))
+                    .filter(file -> !Files.exists(file))
+                    .findFirst()
+                    .orElseThrow();
+  }
+
   public Path getNewReplayLogFile(int gameUID) {return getNewLogFile(gameUID, REPLAY_LOG_PATTERN);}
 
   public Path getNewJuiceIceAdapterLogFile(int gameId) throws IOException {
