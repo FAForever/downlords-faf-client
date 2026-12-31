@@ -50,7 +50,8 @@ public class MapGeneratorService implements DisposableBean {
   public static final String GENERATOR_EXECUTABLE_SUB_DIRECTORY = "map_generator";
   public static final int GENERATION_TIMEOUT_SECONDS = 60 * 3;
   private static final Pattern VERSION_PATTERN = Pattern.compile("\\d\\d?\\d?\\.\\d\\d?\\d?\\.\\d\\d?\\d?");
-  protected static final Pattern GENERATED_MAP_PATTERN = Pattern.compile("neroxis_map_generator_(" + VERSION_PATTERN + ")_(.*)");
+  protected static final Pattern GENERATED_MAP_PATTERN = Pattern.compile(
+      "neroxis_map_generator_(" + VERSION_PATTERN + ")_([A-Za-z0-9_-]+)");
 
   private final TaskService taskService;
   private final ClientProperties clientProperties;
@@ -112,12 +113,11 @@ public class MapGeneratorService implements DisposableBean {
 
   public Mono<List<String>> generateMap(String mapName) {
     Matcher matcher = GENERATED_MAP_PATTERN.matcher(mapName);
-    if (!matcher.find()) {
+    if (!matcher.matches()) {
       return Mono.error(new InvalidParameterException("Map name is not a generated map"));
     }
 
     ComparableVersion version = new ComparableVersion(matcher.group(1));
-    String seed = matcher.group(2);
 
     Mono<Void> downloadGeneratorFuture = downloadGeneratorIfNecessary(version);
 

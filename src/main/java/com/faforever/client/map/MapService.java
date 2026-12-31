@@ -88,7 +88,7 @@ import java.util.stream.Stream;
 
 import static com.faforever.client.util.LuaUtil.loadFile;
 import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
-import static com.google.common.net.UrlEscapers.urlFragmentEscaper;
+import static com.google.common.net.UrlEscapers.urlPathSegmentEscaper;
 import static java.lang.String.format;
 import static java.nio.file.Files.list;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
@@ -141,13 +141,13 @@ public class MapService implements InitializingBean, DisposableBean {
   private Thread directoryWatcherThread;
 
   private static URL getDownloadUrl(String mapName, String baseUrl) throws MalformedURLException {
-    return new URL(format(baseUrl, urlFragmentEscaper().escape(mapName).toLowerCase(Locale.US)));
+    return new URL(format(baseUrl, urlPathSegmentEscaper().escape(mapName).toLowerCase(Locale.US)));
   }
 
   private static URL getPreviewUrl(String mapName, String baseUrl,
                                    PreviewSize previewSize) throws MalformedURLException {
     return new URL(
-        format(baseUrl, previewSize.folderName, urlFragmentEscaper().escape(mapName).toLowerCase(Locale.US)));
+        format(baseUrl, previewSize.folderName, urlPathSegmentEscaper().escape(mapName).toLowerCase(Locale.US)));
   }
 
   @Override
